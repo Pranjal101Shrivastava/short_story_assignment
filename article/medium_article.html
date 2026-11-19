@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="generator" content="pandoc" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
-  <title>The Harness Is the Product</title>
+  <title>Who Pays for the Batch?</title>
   <style>
     /* Default styles provided by pandoc.
     ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
@@ -173,676 +173,537 @@
 </head>
 <body>
 <h1
-id="the-harness-is-the-product-what-ten-2026-surveys-teach-us-about-building-llm-agents-that-actually-work">The
-Harness Is the Product: What Ten 2026 Surveys Teach Us About Building
-LLM Agents That Actually Work</h1>
-<p><em>A practitioner’s tour of the newest survey papers on agent
-engineering: harnesses, memory, skills, reasoning, evaluation, edge
-deployment and safety. Lots of charts, little math, and some opinions of
-my own.</em></p>
+id="who-pays-for-the-batch-llmvisor-and-the-missing-accounting-layer-of-multi-tenant-llm-serving">Who
+Pays for the Batch? LLMVisor and the Missing Accounting Layer of
+Multi-Tenant LLM Serving</h1>
+<p><em>A practitioner’s walk through LLMVisor (arXiv 2608.08382), the
+2026 surveys around it, and a small simulation of my own. Architecture
+and metrics, light on math, plenty of charts, and some
+opinions.</em></p>
 <p><strong>Pranjal Shrivastava</strong> · San José State University ·
 November 2026</p>
 <figure>
 <img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig01_agent_stack_map.png"
-alt="The 2026 agent stack, as seen through ten recent surveys" />
-<figcaption aria-hidden="true">The 2026 agent stack, as seen through ten
-recent surveys</figcaption>
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig01_serving_workflow.png"
+alt="Where LLMVisor sits in a multi-tenant inference engine" />
+<figcaption aria-hidden="true">Where LLMVisor sits in a multi-tenant
+inference engine</figcaption>
 </figure>
 <hr />
-<h2 id="why-read-surveys-at-all">Why read surveys at all?</h2>
-<p>Somewhere around the middle of 2026, the arXiv feed for “LLM agents”
-stopped being readable. Each week brings dozens of new benchmarks,
-frameworks, memory systems and “self-evolving” something-or-others.
-Surveys are how the field takes stock. A good survey does three things a
-single paper cannot. It names the parts, it lines up evidence that was
-scattered across fifty papers, and it says out loud what nobody has
-measured yet.</p>
-<p>For this short story I read ten surveys posted to arXiv between
-<strong>May and November 2026</strong>, plus one companion memory
-survey. I picked them to cover the whole life of an agent: how you
-<strong>build</strong> it, how you <strong>evaluate</strong> it, how you
-<strong>ship and operate</strong> it, and how you
-<strong>govern</strong> it. The figure above is the map. The rest of
-this article walks through it one region at a time. For each survey I
-cover the taxonomy, the techniques its evidence tables put on top, and
-what I think practitioners should take away.</p>
-<p>The one thesis that ties everything together:</p>
+<h2 id="the-problem-nobody-bills-you-for">The problem nobody bills you
+for</h2>
+<p>Every time you call a hosted LLM endpoint, your prompt almost
+certainly shares a GPU with strangers. Modern engines such as vLLM use
+<em>continuous batching</em>. At every step the scheduler packs requests
+from many users into one batch, because a GPU working on one request at
+a time sits mostly idle. The paper quotes a striking number from earlier
+work: GPT-J 6B on an A100 uses only about <strong>0.4% of the GPU’s
+streaming multiprocessors</strong> at batch size 1.</p>
+<p>Co-batching fixes utilization but creates a quieter problem:
+<strong>once requests share a batch, nobody can say exactly how much of
+the GPU each one used.</strong> That matters for:</p>
+<ul>
+<li><strong>Fairness and quotas.</strong> If tenant A reserved 30% of a
+GPU, how do you know they got it, and not more?</li>
+<li><strong>Admission control.</strong> Should the scheduler accept this
+30K-token prompt now, or will it blow everyone else’s latency
+target?</li>
+<li><strong>Billing.</strong> Is “price per token” a fair proxy for the
+GPU time a request actually burned?</li>
+</ul>
+<p>Operating systems solved the equivalent problem for CPUs long ago
+with virtual machines, cgroups, containers and burstable cloud
+instances. GPUs have hardware partitioning (NVIDIA MIG), but it is rigid
+and a poor fit for LLM memory footprints. The authors of
+<strong>LLMVisor</strong> argue that what is missing is a
+<em>software</em> primitive: <strong>a real-time, per-request latency
+attribution model</strong> that is accurate enough to trust and cheap
+enough to run inside the scheduler loop.</p>
 <blockquote>
-<p><strong>In 2026, the model is necessary but not sufficient. The
-runtime around the model — the harness — decides how much of the model’s
-capability turns into reliable, cheap, auditable work.</strong></p>
+<p><strong>Paper:</strong> <em>LLMVisor: A Real-Time Latency Attribution
+Model for Multi-Tenant LLM Serving</em>. Shuowei Jin, Xueshen Liu (equal
+contribution), Jiaxin Shan, Le Xu, Tieying Zhang, Liguang Xie, Z. Morley
+Mao. University of Michigan and ByteDance. ML for Systems Workshop at
+NeurIPS 2025; arXiv:2608.08382 (August 2026).</p>
 </blockquote>
+<p>The team combines Morley Mao’s systems group at Michigan with
+ByteDance infrastructure engineers, some of whom also built the
+open-source AIBrix serving stack. That combination shows in the paper:
+it is short, practical, and written by people who run inference at
+scale.</p>
 <hr />
-<h2 id="part-1-build">Part 1 — BUILD</h2>
-<h3 id="harness-engineering-the-bottleneck-moved">1.1 Harness
-engineering: the bottleneck moved</h3>
-<p><strong>Survey:</strong> <em>From Question Answering to Task
-Completion: A Survey on Agent System and Harness Design</em>. Guo, Hao,
-Wang, … Kai Han, Chang Xu, Yunhe Wang (arXiv 2606.20683, June 2026).</p>
-<p>This is the anchor paper of my story. Its framing is simple and, I
-think, correct: <strong>an LLM agent = a foundation model + an execution
-harness</strong>. The harness is everything that is not weights. It
-decides what the model sees, which actions it can take, what state
-carries forward, and how errors are caught and repaired.</p>
-<p>The authors tell the history of agent engineering as <strong>four
-paradigms</strong>. Each one shows up when the one before it runs into a
-wall.</p>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig02_four_paradigms.png"
-alt="Four paradigms of agent engineering" />
-<figcaption aria-hidden="true">Four paradigms of agent
-engineering</figcaption>
-</figure>
+<h2 id="why-attributing-gpu-time-is-genuinely-hard">Why attributing GPU
+time is genuinely hard</h2>
+<p>The paper lists five reasons. I find them the clearest summary of why
+LLM serving is not “just another web service”:</p>
 <ol type="1">
-<li><strong>Prompt engineering</strong> fixes an <em>expression</em>
-problem: how to phrase the request. Few-shot examples, chain-of-thought,
-self-consistency and ReAct all belong here. None of them can supply
-knowledge the model lacks.</li>
-<li><strong>Workflows and context engineering</strong> fix an
-<em>information</em> problem. Context stops being a fixed string. It is
-assembled at runtime from retrieved documents, memory, tool specs and
-task state, and the thing you optimize is the <em>assembly
-function</em>. The catch is that this is still feed-forward. Nothing
-notices when the run drifts.</li>
-<li><strong>Harness engineering</strong> closes the loop: sandboxes,
-checkpoints, verifiers, retries, sub-agents. The question changes from
-“what should the model see?” to “how do we keep the whole run on
-track?”</li>
-<li><strong>Agent-native training and co-evolution</strong> moves some
-of those behaviors (planning, tool calling, self-checking) <em>into the
-weights</em> through agentic RL. Model and harness then co-evolve from
-deployment traces.</li>
+<li><strong>Requests are coupled.</strong> In a batch, costs are shared,
+so you can’t time each request on its own.</li>
+<li><strong>Two very different phases.</strong> <em>Prefill</em>
+(reading the prompt) is compute-bound. <em>Decode</em> (generating one
+token at a time) is memory-bound.</li>
+<li><strong>Costs are nonlinear.</strong> Self-attention grows
+quadratically with prompt length. Decode cost depends on how much KV
+cache must be read and on the batch size.</li>
+<li><strong>Hardware and layout matter.</strong> Throughput shifts with
+model architecture, tensor-parallel degree and GPU generation.</li>
+<li><strong>Time budget.</strong> The scheduler runs every few
+milliseconds, so any attribution has to finish in
+<strong>microseconds</strong>.</li>
 </ol>
-<p>The survey breaks a harness into <strong>six coupled runtime
-responsibilities</strong>:</p>
+<p>The roofline model makes the phase split concrete. Plot each workload
+by its arithmetic intensity, meaning FLOPs per byte moved. Decode with a
+small batch sits far down the memory-bandwidth slope. Prefill of a long
+prompt sits on the flat compute ceiling.</p>
 <figure>
 <img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig03_harness_anatomy.png"
-alt="Agent = foundation model + execution harness" />
-<figcaption aria-hidden="true">Agent = foundation model + execution
-harness</figcaption>
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig02_roofline.png"
+alt="Roofline intuition" />
+<figcaption aria-hidden="true">Roofline intuition</figcaption>
 </figure>
-<p>The design principles it distills are refreshingly concrete. Make
-state <strong>legible</strong>. <strong>Mechanically enforce</strong>
-constraints that matter rather than hoping the prompt is obeyed. Keep
-<strong>verification in the loop</strong>. Produce <strong>explicit
-artifacts</strong> (plans, diffs, logs) that a human or another agent
-can inspect.</p>
-<h4 id="the-leaderboard-evidence-the-part-i-found-most-persuasive">The
-leaderboard evidence (the part I found most persuasive)</h4>
-<p>What sets this survey apart is that it puts numbers behind the claim.
-It mines public leaderboards to compare <strong>the same model under
-different harnesses</strong>.</p>
-<p><strong>Terminal-Bench 2.0.</strong> Across 20 models with at least
-three harness results each, the <em>median</em> within-model spread is
-<strong>13.6 points</strong>, and 14 of the 20 vary by at least 10
-points. Gemini 3.1 Pro runs from 59.4% (Gemini CLI) to 80.2%
-(TongAgents). Claude Opus 4.6 runs from 58.0% (Claude Code) to 76.4%
-(Meta-Harness).</p>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig04_terminal_bench_spread.png"
-alt="Terminal-Bench 2.0 spread" />
-<figcaption aria-hidden="true">Terminal-Bench 2.0 spread</figcaption>
-</figure>
-<p><strong>WebArena.</strong> The gap between a bare model and the same
-model inside a good browser harness can pass <strong>40 points</strong>.
-GPT-4o goes from 13.1% to 54.6%. Llama-3.1-8B goes from 5.6% to
-48.5%.</p>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig05_webarena_spans.png"
-alt="WebArena harness gains" />
-<figcaption aria-hidden="true">WebArena harness gains</figcaption>
-</figure>
-<p><strong>SWE-bench Verified.</strong> With Claude 3.5 Sonnet, the
-choice of scaffold alone swings the resolve rate from 33.6% to 53.6%. My
-favorite finding in the whole set: with Claude Opus 4.5, the ~100-line
-<strong>mini-SWE-agent</strong> reaches <strong>76.8%</strong>, almost
-level with the much richer OpenHands + CodeAct sandbox at
-<strong>77.6%</strong>. <em>Scaffold complexity does not predict
-effectiveness. Interface design does.</em></p>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig06_swebench_scaffolds.png"
-alt="SWE-bench Verified scaffolds" />
-<figcaption aria-hidden="true">SWE-bench Verified scaffolds</figcaption>
-</figure>
-<p>The survey adds an operational point that is easy to miss. On
-Terminal-Bench, Meta-Harness with Opus 4.6 uses a median of <strong>755K
-input tokens per trial</strong>, against 79K for Terminus 2. It also
-cuts the timeout rate from 18.2% to 7.9%. Higher accuracy often costs
-more context, so cost and latency are part of the capability you are
-measuring.</p>
-<p><strong>💬 My two cents.</strong> This is the most important
-practical lesson of 2026. A benchmark score without its harness, tool
-permissions, retry budget and timeout policy is a half-specified number.
-If you are choosing a model for a product, run the bake-off
-<strong>inside your own harness</strong>. Leaderboards mostly rank
-model–harness <em>pairs</em>. I’d also push back gently on the “Phase 4
-will absorb everything” story. Even if planning and recovery move into
-the weights, sandboxing, permissions and audit logs are infrastructure
-concerns. They will not be trained away.</p>
+<p><em>Illustration only: I computed these points for a
+Llama-3.1-8B-like model on H100-like specs. They are not measurements
+from the paper.</em></p>
 <hr />
-<h3 id="memory-from-storing-everything-to-governing-state">1.2 Memory:
-from storing everything to governing state</h3>
-<p><strong>Surveys:</strong> - <em>Always-On Agents: A Survey of
-Persistent Memory, State, and Governance in LLM Agents</em>. Ding,
-Nannapaneni, Liu, Zhang (arXiv 2606.30306, June 2026). - <em>From
-Storage to Experience: A Survey on the Evolution of LLM Agent Memory
-Mechanisms</em>. Luo, Tian, … Jing Ma (arXiv 2605.06716, May 2026;
-companion survey).</p>
-<p>The Luo et al. survey gives the cleanest <strong>evolutionary
-taxonomy</strong> of agent memory I have seen. It has three stages,
-ordered by how much processing a memory goes through:</p>
+<h2 id="a-taxonomy-of-approaches">A taxonomy of approaches</h2>
+<p>The related-work section of the paper sorts existing approaches to
+“how long will this take, and whose fault is it?” into a small taxonomy.
+Here is how I’d summarize it:</p>
 <figure>
 <img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig07_memory_evolution.png"
-alt="Storage → Reflection → Experience" />
-<figcaption aria-hidden="true">Storage → Reflection →
-Experience</figcaption>
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig03_attribution_approaches.png"
+alt="Four approaches to attribution" />
+<figcaption aria-hidden="true">Four approaches to
+attribution</figcaption>
 </figure>
 <ul>
-<li><strong>Storage</strong> keeps raw trajectories, one memory entry
-per trace. It comes in three forms. <em>Linear</em> storage is a FIFO
-window or long context. <em>Vector</em> storage adds semantic retrieval,
-often weighted by recency and importance. <em>Structured</em> storage
-uses tables, hierarchies or graphs.</li>
-<li><strong>Reflection</strong> turns <em>one</em> trajectory into a
-cleaner memory unit, such as a critique or correction (Reflexion is the
-classic example). The signal can come from the model’s own
-introspection, from environment outcomes, or from several agents
-reaching consensus.</li>
-<li><strong>Experience</strong> abstracts <em>across many</em>
-trajectories into reusable rules or skills that work as a policy prior
-on tasks the agent has never seen. These can be explicit
-(natural-language rules, skill libraries), implicit (fine-tuned into
-weights) or hybrid (cached first, internalized later). The authors frame
-this stage with the Minimum Description Length principle: compress many
-similar traces into a few general rules.</li>
+<li><strong>Black-box ML predictors</strong> (random forests and the
+like) can be accurate, but they predict a batch <em>total</em>. They
+can’t split it into per-request shares, and they take milliseconds to
+run.</li>
+<li><strong>Analytical roofline models</strong> divide FLOPs and bytes
+by hardware peaks. They are interpretable and fast, but often
+inaccurate, because real GPUs rarely run at peak and throughput varies
+over time. They also give no per-request split.</li>
+<li><strong>Token-count proxies</strong>, best known from the
+<strong>Virtual Token Counter (VTC)</strong> fair-share scheduler (OSDI
+’24), charge each request in proportion to its tokens. They are cheap
+and additive, but they ignore context length and batching, so their tail
+errors are poor.</li>
+<li><strong>LLMVisor</strong> sits in the middle. It borrows the
+roofline’s physical intuition for its <em>features</em>, then
+<em>fits</em> the coefficients from data like an ML model, while staying
+linear so attribution remains additive and fast.</li>
 </ul>
-<p>The <em>Always-On Agents</em> survey asks a harder question. When
-memory can <em>authorize future actions</em> (stored credentials,
-standing commitments, task ledgers, permissions), it stops being
-“memory” and becomes <strong>persistent state</strong>. The survey
-scores every state item on six axes: <strong>authority, scope,
-mutability, provenance, recoverability, actionability</strong>. It then
-follows the item through a lifecycle: write → validate → organize →
-retrieve → act → update → forget → audit → roll back.</p>
-<p>Their coding of 435 works shows a field that is very good at
-<em>remembering</em> and very poor at <em>un-remembering</em>:</p>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig08_memory_lifecycle_skew.png"
-alt="Lifecycle skew in persistent-state research" />
-<figcaption aria-hidden="true">Lifecycle skew in persistent-state
-research</figcaption>
-</figure>
-<p>Only <strong>27 of 435</strong> works offer any rollback mechanism
-for decisions that state influenced, and <strong>none</strong> reports
-recovery success or cost after memory corruption. In response, the
-authors propose a pilot evaluation contract (AOEP-v0). It scores whether
-state mutations and recovery obligations are honored, not only whether
-answers are good.</p>
-<p><strong>💬 My two cents.</strong> Most “agent memory” demos are
-retrieval demos. Once a memory can trigger an action, treat it like a
-database row. It needs an owner, a provenance trail, an access policy, a
-deletion path and a rollback story. If your memory layer can’t answer
-“who wrote this, under what authority, and how do I undo its effects?”,
-it isn’t production-ready. The Storage → Reflection → Experience ladder
-is also a useful roadmap for teams. Start with good retrieval, add
-outcome-grounded reflection, and attempt cross-trajectory “experience”
-only once you can <em>evaluate</em> whether an extracted rule actually
-generalizes.</p>
 <hr />
-<h3 id="tools-grow-up-into-skills">1.3 Tools grow up into skills</h3>
-<p><strong>Survey:</strong> <em>A Systematic Survey of Agentic Skills:
-Architecture, Lifecycle, and Security</em>. Badhe, Shah, Tiwari,
-Kathrotia (arXiv 2608.29596, August 2026).</p>
-<p>Tool use was the story of 2023–2024. The 2026 story is
-<strong>skills</strong>: packaged, reusable <em>procedures</em> (think a
-<code>SKILL.md</code> plus scripts) that an agent loads only when it
-needs them. The survey defines a skill as a six-tuple <strong>s = (A, I,
-C, T, π, E)</strong>: an activation condition, instructions,
-constraints, the tools it may call, an execution policy, and the
-expected effects.</p>
+<h2 id="the-llmvisor-architecture">The LLMVisor architecture</h2>
+<h3 id="three-design-requirements">Three design requirements</h3>
+<p>The model must be: 1. <strong>Accurate</strong>: predict end-to-end
+batch latency, including the tails. 2.
+<strong>Attribution-faithful</strong>: split that latency into
+non-negative per-request shares that add back up to the total.
+Per-tenant usage is then simply the sum of that tenant’s request shares.
+3. <strong>Efficient</strong>: negligible overhead, so it can run at
+every engine step.</p>
+<h3 id="four-physical-costs-one-linear-form">Four physical costs, one
+linear form</h3>
+<p>For each request <em>i</em> in the current step, LLMVisor tracks: -
+<strong>pᵢ</strong>: tokens to process this step. That is the whole
+prompt during prefill and 1 during decode. - <strong>cᵢ</strong>: cached
+context tokens that must be attended to. This is 0 in prefill and the
+prompt-so-far in decode. - <strong>|B|</strong>: the batch size.</p>
+<p>The batch latency is then modeled as:</p>
 <figure>
 <img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig09_skill_lifecycle.png"
-alt="Nine-stage skill lifecycle" />
-<figcaption aria-hidden="true">Nine-stage skill lifecycle</figcaption>
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig04_llmvisor_model.png"
+alt="The LLMVisor model" />
+<figcaption aria-hidden="true">The LLMVisor model</figcaption>
 </figure>
-<p>Three membership tests separate a skill from neighboring ideas. It is
-<strong>encapsulated</strong>, so it can be versioned without touching
-the model or the harness. It is <strong>late-bound</strong>, loaded on
-demand instead of sitting in the system prompt. And it is
-<strong>procedural</strong>: it says <em>how</em> to do something,
-unlike episodic memory, which records <em>what happened</em>. A bare API
-schema is a <em>tool</em>. Wrap that API with orchestration, state
-tracking and fallback logic, and you have a skill.</p>
-<p>The nine-stage lifecycle (discovery → authoring → storage → retrieval
-→ composition → execution/repair → adaptation → evaluation → governance)
-is the taxonomy. The evaluation section holds the surprises:</p>
+<p>Each term stands for a physical cost: - <strong>β</strong>: fixed
+per-step costs, chiefly streaming the model weights. - <strong>Σ
+pᵢ</strong>: MLP and projection compute. - <strong>Σ cᵢ</strong>:
+KV-cache memory traffic. - <strong>Σ pᵢ²</strong>: quadratic
+self-attention. - <strong>Batch-size term</strong>: utilization gains
+from batching.</p>
+<p>As the token count grows, the feed-forward network moves from
+memory-bound to compute-bound. LLMVisor therefore fits <strong>two
+coefficient sets per phase</strong>, one for each regime, for
+<strong>four sets in total</strong>. The coefficients come from
+<strong>ordinary least squares</strong> on short warm-up profiling runs.
+There is no deep model and no per-hardware hand-tuning of peak
+rates.</p>
+<h3 id="why-linearity-is-the-whole-trick">Why linearity is the whole
+trick</h3>
+<p>Because the equation is a sum of per-request terms, each request’s
+share can be read off in <strong>closed form</strong>: its own
+<em>p</em>, <em>c</em>, <em>p²</em> contributions plus its portion of
+the shared terms. Here is what that looks like for one mixed prefill
+step:</p>
+<figure>
+<img
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig05_additive_attribution.png"
+alt="Additive attribution of one prefill step" />
+<figcaption aria-hidden="true">Additive attribution of one prefill
+step</figcaption>
+</figure>
+<p><em>Coefficients from my toy model (see below), not the paper’s.</em>
+A 14K-token document request takes about two-thirds of the step’s
+latency, and an orange slice of that comes from quadratic attention. A
+pure token counter would never charge for it.</p>
+<p>The authors report that this runs at <strong>microsecond
+scale</strong>, more than <strong>100× faster</strong> than ML
+predictors such as random forests. They also say a lightweight prototype
+runs inside vLLM’s scheduling path with negligible overhead.</p>
+<hr />
+<h2 id="evaluation-setup">Evaluation setup</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Item</th>
+<th>Setting</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Engine</td>
+<td>vLLM v0.7.3, using its internal profiler for per-step ground
+truth</td>
+</tr>
+<tr>
+<td>Hardware</td>
+<td>4× H100 SXM 80 GB (tensor parallel 1/2/4 → H1/H2/H4); 8× A100 SXM 80
+GB (TP 1/2 → A1/A2)</td>
+</tr>
+<tr>
+<td>Models</td>
+<td>Llama 3.1-8B, Qwen 2.5-14B, Qwen 2.5-32B</td>
+</tr>
+<tr>
+<td>Workloads</td>
+<td>128–2,048 concurrent requests; total tokens swept from 4,096 up to
+90% of KV-cache capacity; high-variance length mix</td>
+</tr>
+<tr>
+<td>Metrics</td>
+<td>R² of predicted vs measured step latency; relative error at p90 and
+p99</td>
+</tr>
+<tr>
+<td>Baseline</td>
+<td>VTC-style linear token-count model (no batch size, no context
+length)</td>
+</tr>
+</tbody>
+</table>
+<p>I like the metric choice. R² rewards getting the <em>trend</em>
+right. A scheduler gets hurt by the <em>tail</em>, the one step in a
+hundred where the estimate is badly off. Reporting p90 and p99 relative
+error makes that visible.</p>
+<hr />
+<h2 id="results-the-leaderboard">Results: the “leaderboard”</h2>
+<h3 id="prefill-table-1">Prefill (Table 1)</h3>
+<figure>
+<img
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig06_prefill_results.png"
+alt="Prefill results" />
+<figcaption aria-hidden="true">Prefill results</figcaption>
+</figure>
+<p>Both methods track prefill latency well. VTC’s R² is above 0.995 in
+most configurations, because prefill is dominated by roughly linear MLP
+compute. The difference shows up in the tails. Leaving out two outlier
+cells (VTC on Qwen-14B/H2 and LLMVisor on Llama-8B/H1), mean relative
+error falls from <strong>0.05 → 0.02 at p90</strong> and <strong>0.30 →
+0.09 at p99</strong>. That is about <strong>2.5×</strong> and
+<strong>3.3×</strong> better. The extra ingredient is the <strong>p²
+term</strong>, which captures quadratic self-attention on long
+prompts.</p>
+<p>To be fair to the baseline: on Llama-8B/H1, LLMVisor’s own p99 error
+(0.92) is worse than VTC’s (0.79). That cell is a real weak spot and
+worth remembering.</p>
+<h3 id="decode-table-2">Decode (Table 2)</h3>
+<figure>
+<img
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig07_decode_results.png"
+alt="Decode results" />
+<figcaption aria-hidden="true">Decode results</figcaption>
+</figure>
+<p>Decode is where token counting falls apart. In a decode step every
+request contributes exactly one token, so a token counter literally
+can’t see how much context each one must read. Averaged over the nine
+configurations:</p>
 <ul>
-<li><strong>Curated skills help a lot when force-loaded, much less when
-the agent must find them.</strong> An audit of ~34,000 real-world skills
-found that retrieval from an open pool degrades performance sharply
-because of distractors.</li>
-<li><strong>Composition gets brittle fast.</strong> On TaskBench,
-execution accuracy falls <em>exponentially</em> with graph depth.</li>
-<li><strong>Skills don’t always help.</strong> In 120+ cybersecurity CTF
-tasks, adding skills produced no statistically significant gain (p =
-0.71). When the environment already gives rich feedback (a shell with
-tracebacks and exit codes), a static skill guide is redundant and just
-uses up context. The authors frame this as the <em>environment-feedback
-bandwidth hypothesis</em>.</li>
-<li><strong>Security is the elephant in the room.</strong> Skills are a
-supply chain. The survey catalogs prompt injection hidden in skill docs,
-backdoored code, credential-stealing scripts that read <code>.env</code>
-files, and “benign-in-isolation” skills that escalate privileges when
-combined. An audit of ~50K skills found a widespread gap between what
-the description claims and what the code does.</li>
+<li><strong>p90 error:</strong> 0.21 (VTC) → <strong>0.06</strong>
+(LLMVisor), <strong>3.5×</strong> better</li>
+<li><strong>p99 error:</strong> 0.44 (VTC) → <strong>0.10</strong>
+(LLMVisor), <strong>4.4×</strong> better</li>
 </ul>
-<p><strong>💬 My two cents.</strong> The practical rule I take from
-this: <strong>the value of a skill is inversely proportional to how much
-the environment already tells the agent</strong>. Write skills for
-low-feedback, procedure-heavy work like compliance checklists,
-deployment runbooks and domain workflows. Skip them for interactive
-shells. And treat a skills marketplace exactly like <code>npm</code>:
-pin versions, scan, sandbox, grant tools on least privilege, and diff
-the description against the implementation.</p>
-<hr />
-<h3 id="reasoning-what-supervised-fine-tuning-really-teaches">1.4
-Reasoning: what supervised fine-tuning really teaches</h3>
-<p><strong>Survey:</strong> <em>Supervised Fine-Tuning for Reasoning
-Large Language Models: A Survey</em>. Yu, Guo, Liang, He, Wang, Ran He
-(arXiv 2610.37681, October 2026).</p>
-<p>The agent’s “brain” still needs to reason. This survey tackles the
-least glamorous but most practical step of building a reasoning model:
-<strong>SFT on long chain-of-thought data</strong>, which usually comes
-before RL.</p>
 <figure>
 <img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig15_reasoning_sft.png"
-alt="Reasoning SFT taxonomy and findings" />
-<figcaption aria-hidden="true">Reasoning SFT taxonomy and
-findings</figcaption>
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig08_decode_r2.png"
+alt="Decode R²" />
+<figcaption aria-hidden="true">Decode R²</figcaption>
 </figure>
-<p>The <strong>method taxonomy</strong> has two branches.
-<em>Data-centric</em> work covers problem sourcing, CoT synthesis,
-trajectory verification and curation. <em>Algorithm-centric</em> work
-covers token-level and sample-level reweighting or selection,
-distribution-level regularization, and integration with RL.</p>
-<p>The <strong>analysis section</strong> is where the ablations live,
-and the field’s working assumptions are shifting:</p>
+<p>On Llama-8B with two H100s, VTC’s R² drops to <strong>0.778</strong>.
+It misses even the overall trend. LLMVisor stays above <strong>0.97
+R²</strong> in every configuration.</p>
+<figure>
+<img
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig09_headline.png"
+alt="Headline improvements" />
+<figcaption aria-hidden="true">Headline improvements</figcaption>
+</figure>
+<hr />
+<h2 id="my-own-experiment-re-creating-the-idea-in-a-simulator">My own
+experiment: re-creating the idea in a simulator</h2>
+<p>The paper is a short workshop paper, and two things I wanted were
+missing: <strong>an ablation</strong> (which term actually matters?) and
+a <strong>billing view</strong> (does better prediction change who
+pays?). I don’t have a rack of H100s, so I wrote a small
+<strong>synthetic roofline simulator</strong>. It models a
+Llama-3.1-8B-like model on an H100-like GPU, with quadratic attention,
+KV-cache reads, an efficiency curve for small batches, per-step overhead
+and 3% random jitter. I then fit an LLMVisor-style model and a
+token-count baseline on a 70/30 train/test split.</p>
+<blockquote>
+<p>⚠️ Everything in this section is <strong>synthetic</strong>. It shows
+the <em>mechanism</em> and does not reproduce the paper’s numbers. The
+code is in <code>scripts/llmvisor_toy_experiment.py</code>.</p>
+</blockquote>
+<p><strong>Predicted vs actual.</strong> The scatter shows the familiar
+pattern. Token counting does fine on average and fans out badly in the
+tail: long-prompt prefill batches (top right of the left panel) and
+large-context decode batches.</p>
+<figure>
+<img
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig10_toy_scatter.png"
+alt="Synthetic predicted-vs-true" />
+<figcaption aria-hidden="true">Synthetic predicted-vs-true</figcaption>
+</figure>
+<p><strong>Ablation.</strong> I removed one term at a time:</p>
+<figure>
+<img
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig11_toy_ablation.png"
+alt="Synthetic ablation" />
+<figcaption aria-hidden="true">Synthetic ablation</figcaption>
+</figure>
 <ul>
-<li><strong>Quality beats quantity.</strong> Several studies (s1, LIMO)
-get strong reasoning from <strong>fewer than 1K</strong> well-chosen
-hard, diverse examples. One extreme setting works with ten.</li>
-<li><strong>CoT length follows an inverted U.</strong> Traces that are
-too short or too long both hurt. The best length grows with task
-difficulty and shrinks as the model gets stronger.</li>
-<li><strong>Structure matters more than surface correctness.</strong>
-Scrambling a trace’s <em>structure</em> hurts more than corrupting its
-<em>content</em>. Paraphrased traces that contain errors can still beat
-hand-written ones when they match the student’s distribution.</li>
-<li><strong>A stronger teacher is not always a better teacher.</strong>
-Convergent, deductive traces can distill better than branch-heavy
-exploration, and imitating “aha moments” can backfire.</li>
-<li><strong>SFT → RL is still a strong recipe, with a twist.</strong>
-<em>Early</em> SFT checkpoints often make better RL starting points than
-fully converged ones. One study found that some reported gains of
-fancier hybrids over plain SFT-then-RL came from <em>bugs in the
-training framework</em>.</li>
+<li>In <strong>prefill</strong>, dropping the <strong>p² attention
+term</strong> pushes p99 error from 0.08 to 0.31. Plain token counting
+reaches 0.80.</li>
+<li>In <strong>decode</strong>, the <strong>context (KV-traffic)
+term</strong> does the heavy lifting. Without it p99 error rises from
+0.08 to 0.20, about the same as token counting.</li>
+<li>The <strong>two-segment split</strong> and the <strong>batch-size
+term</strong> made almost no difference <em>in my simulator</em>. My
+efficiency curve is smooth, and real GPUs have sharper regime changes,
+so I read this as “check on real hardware” rather than
+“unnecessary.”</li>
 </ul>
-<p><strong>💬 My two cents.</strong> For anyone fine-tuning a domain
-reasoning model on a student budget, this survey is liberating. Spend
-your effort curating a few hundred hard, diverse, verified problems.
-Pick a teacher whose reasoning style is close to your student’s. Keep an
-early checkpoint if you plan to run RL later. And the bug anecdote is a
-reminder that “ablation” only means something when the baseline is
-implemented correctly.</p>
-<hr />
-<h2 id="part-2-evaluate">Part 2 — EVALUATE</h2>
-<h3 id="from-llm-as-a-judge-to-agent-as-a-judge">2.1 From LLM-as-a-Judge
-to Agent-as-a-Judge</h3>
-<p><strong>Survey:</strong> <em>A Survey on Agent-as-a-Judge</em>. You,
-Cai, Zhang, Xu, Liu, Yu, Li, Wenjie Li (arXiv 2611.18067, November
-2026).</p>
-<p>LLM-as-a-Judge is the workhorse of modern evaluation, but it works in
-a <strong>closed world</strong>: it can only read what you paste into
-its prompt. That breaks down when you are evaluating an agent. The
-deciding evidence (did the file actually change? does the patch pass the
-tests? is the cited dosage current?) often lives <em>outside</em> the
-transcript.</p>
+<p><strong>Speed.</strong> On my laptop CPU, computing all 256
+per-request shares for a decode batch took about <strong>5 µs</strong>.
+A 100-tree random forest took about <strong>1.3 ms</strong> just to
+predict the batch total, roughly 275× slower and too slow for a
+step-level scheduler. That agrees with the paper’s “&gt;100×” claim.</p>
 <figure>
 <img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig11_llm_vs_agent_judge.png"
-alt="LLM-as-a-Judge vs Agent-as-a-Judge" />
-<figcaption aria-hidden="true">LLM-as-a-Judge vs
-Agent-as-a-Judge</figcaption>
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig12_toy_runtime.png"
+alt="Synthetic runtime" />
+<figcaption aria-hidden="true">Synthetic runtime</figcaption>
 </figure>
-<p><strong>Agent-as-a-Judge</strong> turns judging into an active
-process: plan what to check, gather evidence, update, then decide. The
-survey groups the design space into <strong>four
-mechanisms</strong>:</p>
+<p><strong>Billing.</strong> Finally, I mixed a chat tenant (short
+prompts) and a long-document tenant (8K–32K-token prompts) into 400
+prefill batches. I compared each accounting method against a
+<em>marginal-cost reference</em>: how much each request adds to the step
+time, which you can only compute inside a simulator.</p>
+<figure>
+<img
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig13_toy_tenant_billing.png"
+alt="Synthetic tenant billing" />
+<figcaption aria-hidden="true">Synthetic tenant billing</figcaption>
+</figure>
+<p>Token counting charges the long-document tenant
+<strong>85.0%</strong> of the GPU time. The reference says
+<strong>87.1%</strong>, and the LLMVisor-style model says
+<strong>86.5%</strong>. Two percentage points sounds small, but across a
+large shared fleet it is a steady cross-subsidy from short-prompt users
+to long-prompt users. It is exactly the kind of thing a fair-share
+scheduler is supposed to prevent.</p>
+<hr />
+<h2 id="the-bigger-picture-what-recent-surveys-add">The bigger picture:
+what recent surveys add</h2>
+<p>LLMVisor is a single short paper, so I read it alongside two
+<strong>July 2026 surveys</strong> on KV-cache management and a cluster
+of 2026 work on multi-tenant fairness.</p>
+<h3 id="kv-cache-is-now-the-main-object-in-llm-serving">KV cache is now
+the main object in LLM serving</h3>
+<figure>
+<img
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig14_kv_cache_taxonomies.png"
+alt="KV cache taxonomies" />
+<figcaption aria-hidden="true">KV cache taxonomies</figcaption>
+</figure>
+<ul>
+<li><strong>Jiang, Yang, Zhang and Liu</strong>, <em>Towards Efficient
+LLM Serving: A Survey on System-Aware KV Cache Optimization</em> (arXiv
+2607.08057). They organize the field into three <em>behaviors</em>:
+<ul>
+<li><strong>Temporal:</strong> KV-centric scheduling, pipelining and
+overlap, disaggregated prefill/decode, offloading.</li>
+<li><strong>Spatial:</strong> placement and migration across GPU, CPU
+and SSD tiers.</li>
+<li><strong>Structural:</strong> quantization, low-rank approximation,
+eviction, reuse.</li>
+</ul>
+Two of their observations bear directly on LLMVisor. Temporal methods
+affect latency most directly, <em>“however, tail latency reporting is
+sparse.”</em> And every family of methods trades away some quality.</li>
+<li><strong>Li, Wang and Chen</strong>, <em>From Tensor Buffer to
+Distributed Memory Hierarchy: A Survey of KV Cache Management for LLM
+Serving</em> (arXiv 2607.02574). They classify 30+ systems on four axes:
+<strong>locality, lifetime, ownership, substrate</strong>. That yields
+<strong>five archetypes</strong>: local-paged (vLLM),
+disaggregated-pipeline (DistServe), shared-store (LMCache), memory-pool
+and hybrid-tier (Mooncake). Their audit lists seven measurements the
+community is missing. One of them is literally <strong>“tail-latency
+attribution”</strong>, the gap LLMVisor targets. They also warn that a
+shared prefix cache in multi-tenant serving can leak information through
+timing, because a cache hit is visibly faster.</li>
+</ul>
+<p>The structural branch has its own “leaderboard”. Here is the
+compression level reported by KV-cache quantization methods catalogued
+in the first survey:</p>
+<figure>
+<img
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig15_kv_quant_leaderboard.png"
+alt="KV quantization leaderboard" />
+<figcaption aria-hidden="true">KV quantization leaderboard</figcaption>
+</figure>
+<p>This matters for LLMVisor. Its <strong>Σ cᵢ</strong> term assumes
+that reading a cached token costs a fixed amount of memory traffic. Once
+KV entries are stored at 2 bits, offloaded to the CPU, or fetched from
+another node, that cost per token changes. An attribution model for
+2027-era serving stacks will need features for <em>where</em> and
+<em>how</em> the KV cache is stored.</p>
+<h3
+id="fairness-is-moving-from-throughput-to-latency-to-agents">Fairness is
+moving from throughput to latency to agents</h3>
+<figure>
+<img
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig16_fairness_landscape.png"
+alt="Fairness landscape" />
+<figcaption aria-hidden="true">Fairness landscape</figcaption>
+</figure>
+<ul>
+<li><strong>VTC (OSDI ’24)</strong> made weighted token counts the
+standard fairness currency.</li>
+<li><strong>DriftSched</strong> (June 2026) re-estimates token budgets
+from runtime behavior when admission-time estimates turn out wrong.</li>
+<li><strong>FairInference</strong>, from <em>Token Latency Fairness</em>
+by Bali, Ponnapalli, Wang, Crooks, Shenker and Zaharia (September 2026),
+promises <strong>δ-token fairness</strong>. A well-behaved client’s
+token arrives at most δ later than it would on a dedicated GPU.</li>
+<li><em>Towards Fair Resource Sharing in Agentic LLM Serving</em>
+(November 2026) argues that request-level fairness isn’t enough for
+agents. Delays pile up across the many LLM calls in one agent task.</li>
+</ul>
+<p>All of these need an accurate, cheap answer to “what did this request
+cost?” In this landscape LLMVisor looks less like a scheduler and more
+like a <strong>measurement layer</strong> the others could share.</p>
+<hr />
+<h2 id="my-two-cents">My two cents</h2>
+<figure>
+<img
+src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig17_two_cents.png"
+alt="Two cents" />
+<figcaption aria-hidden="true">Two cents</figcaption>
+</figure>
+<p><strong>What I like</strong> - <strong>Physics-informed
+features.</strong> Every coefficient means something: weight streaming,
+MLP FLOPs, KV bytes, attention, batching. When the model is wrong, you
+can tell <em>which</em> cost it misjudged. A random forest can’t tell
+you that. - <strong>Additivity is the right design constraint.</strong>
+Quotas, admission control, billing and what-if planning all come from
+one equation. - <strong>It respects the scheduler’s time
+budget.</strong> Microseconds per step means it can run at every decode
+iteration. - <strong>The tail metrics are honest.</strong> p90 and p99
+relative error is what an SLO-driven operator cares about.</p>
+<p><strong>What I’d want in a follow-up</strong> - <strong>End-to-end
+results.</strong> The paper measures prediction error, not scheduling
+outcomes. Does LLMVisor-based admission actually improve SLO attainment
+or fairness compared with VTC? - <strong>Modern engine
+features.</strong> Chunked prefill (prefill and decode in the same
+step), prefix caching (context that is shared, so whose cost is it?),
+speculative decoding, MoE routing and disaggregated KV all strain the
+four-feature form. - <strong>Unstated details.</strong> How is the fixed
+cost β split among requests? How is the boundary between the two regimes
+chosen? An ablation like the one I sketched above would make the design
+choices convincing. - <strong>Accuracy against ML predictors.</strong>
+The paper compares speed with ML predictors but compares accuracy only
+with VTC. - <strong>Drift.</strong> A vLLM upgrade, a driver change or
+new kernels will move the coefficients. How often does it need
+re-profiling, and can it recalibrate online? -
+<strong>Security.</strong> If attribution shares are visible to tenants,
+could they leak information about co-tenants, much like the prefix-cache
+timing channel flagged in the KV survey?</p>
+<p>Still, as a building block, I find it compelling. <strong>Fair
+multi-tenant LLM serving needs a meter before it needs a
+policy</strong>, and LLMVisor is a credible first version of that
+meter.</p>
+<hr />
+<h2 id="takeaways">Takeaways</h2>
 <ol type="1">
-<li><strong>Multi-agent collaboration</strong>: critics, defenders,
-domain experts and meta-judges, organized as sequential, reciprocal
-(debate) or parallel.</li>
-<li><strong>Tool integration</strong>: code execution and search
-dominate. Tools let the judge run checks and pull in outside
-evidence.</li>
-<li><strong>Memory</strong>: a write–manage–read loop over evaluation
-state, so later checks build on earlier findings.</li>
-<li><strong>Planning</strong>: deciding <em>what</em> to check (a rubric
-or checklist) and <em>how</em> to prove it.</li>
+<li><strong>Co-batching makes LLM serving efficient and opaque at the
+same time.</strong> Per-request attribution gives back visibility
+without giving up throughput.</li>
+<li><strong>Token counts are a decent average and a poor tail
+estimate.</strong> They miss quadratic attention in prefill and KV
+traffic in decode. LLMVisor cuts tail error by
+<strong>2.5–4.4×</strong>.</li>
+<li><strong>A small, interpretable linear model is enough</strong> when
+its features follow the hardware’s real costs, and it is fast enough to
+run on every step.</li>
+<li><strong>The KV cache is where serving systems are heading.</strong>
+Quantized, tiered and disaggregated KV caches will be the next test for
+any attribution model.</li>
 </ol>
-<p>The leaderboard comparison is the most honest part of the paper. The
-authors collected published scores and <em>re-ran missing entries</em>
-on RewardBench, RM-Bench and JudgeBench:</p>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig10_judge_comparison.png"
-alt="Agentic vs non-agentic judges" />
-<figcaption aria-hidden="true">Agentic vs non-agentic
-judges</figcaption>
-</figure>
-<p><strong>There is no uniform agentic advantage.</strong> TIR-Judge-8B
-(tool-integrated reasoning) leads on RewardBench (89.1) and RM-Bench
-(83.7). On JudgeBench, though, plain reasoning reward models such as
-RM-R1-7B (67.7) and RRM-7B (67.0) match or beat it (66.7), and most
-other agentic judges fall behind. The authors’ reading is that
-fixed-pair benchmarks don’t reward evidence-seeking, so we need
-<em>dedicated</em> agentic evaluation benchmarks that check trajectories
-against environment state.</p>
-<p><strong>💬 My two cents.</strong> Use agentic judges where the
-evidence <em>must be fetched</em>: agent trajectories, executable
-artifacts, and factual claims in medicine or law. Use a cheap,
-calibrated LLM judge everywhere else. Spend a few minutes reading the
-logs of whatever judge you use. A judge that calls tools is also an
-agent, and it can fail like one.</p>
-<h3 id="benchmark-compression-evaluate-less-learn-the-same">2.2
-Benchmark compression: evaluate less, learn the same</h3>
-<p><strong>Survey:</strong> <em>Are We Testing Too Much? A Survey of
-Benchmark Compression for Efficient Evaluation of Large Language
-Models</em>. Ling, Lin, Huang, … Liang Lin (arXiv 2610.18248, October
-2026).</p>
-<p>Running a full benchmark suite on every checkpoint is expensive, and
-it gets more expensive when every “item” is a 20-minute agent rollout.
-This survey reviews <strong>119 papers</strong> on estimating
-full-benchmark scores and rankings from a partial evaluation.</p>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig12_benchmark_compression_taxonomy.png"
-alt="Benchmark compression taxonomy" />
-<figcaption aria-hidden="true">Benchmark compression
-taxonomy</figcaption>
-</figure>
-<p>The taxonomy asks three questions in order. <em>Is the paper a method
-or an analysis?</em> <em>Is the subset fixed before evaluation (static)
-or chosen during it (adaptive)?</em> <em>Does it work within one
-benchmark or across a suite?</em> Static single-benchmark methods choose
-items using item content, past model responses (item-response theory,
-anchor points, tinyBenchmarks), or cheap probes of the target model.
-Adaptive methods borrow from computerized adaptive testing: pick the
-next most informative item and stop once the answer is clear.</p>
-<p>The practical guidance is the part I’d hand to an MLOps team:</p>
-<ul>
-<li>There is <strong>no universally safe compression ratio</strong>. It
-depends on the score difference you care about, the variance between
-paired runs, and your tolerance for error. <em>Random sampling is often
-competitive</em> with clever selectors.</li>
-<li><strong>Freeze everything else.</strong> Full and compressed runs
-must share the same judge, prompts, decoding settings <em>and agent
-harness</em>, because harness changes alone can reorder models (see Part
-1).</li>
-<li><strong>Compression is not repair.</strong> Dropping guessable or
-broken items creates a <em>new</em> benchmark, and that benchmark has to
-be validated as one.</li>
-</ul>
-<p><strong>💬 My two cents.</strong> This pairs naturally with LLMOps
-practice. Run a compressed, IRT-calibrated “smoke suite” on every commit
-or prompt change, and the full, expensive (possibly agent-judged) suite
-only on release candidates. When two models can’t be told apart on the
-retained items, write “unresolved” instead of declaring a winner. That
-one habit would remove a lot of leaderboard noise.</p>
 <hr />
-<h2 id="part-3-ship-operate">Part 3 — SHIP &amp; OPERATE</h2>
-<h3 id="on-device-and-edge-deployment">3.1 On-device and edge
-deployment</h3>
-<p><strong>Survey:</strong> <em>Large Language Model Deployment on
-Resource-Constrained Edge Devices: A Practitioner’s Survey</em>.
-Maliakkal, Makin, Rath, Jain, Sadhoo (arXiv 2611.09075, November
-2026).</p>
-<p>This one is short and deliberately practical. It sorts edge
-challenges into <strong>memory, heterogeneous hardware, model size and
-energy</strong>. It then covers <em>efficient fine-tuning</em> (PEFT
-methods such as LoRA and QLoRA on top of pre-trained models, since full
-training on-device is impractical) and <em>efficient inference</em>:</p>
-<ul>
-<li><strong>Quantization</strong>, split into post-training methods
-(GPTQ, SmoothQuant, AWQ) and quantization-aware training.</li>
-<li><strong>Pruning</strong>: unstructured (SparseGPT reaches high
-sparsity with little accuracy loss), activation-aware (Wanda), and
-structured pruning, which hardware accelerates more easily.</li>
-<li><strong>Distillation</strong>: response-based and feature-based,
-plus multi-teacher and task-specific variants.</li>
-<li><strong>Decoding</strong>: KV-cache reuse, paged attention, and
-speculative decoding (2–4× speedups reported).</li>
-</ul>
-<p>The most useful artifact is its <strong>device-class sizing
-guide</strong>, which I re-plotted:</p>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig16_edge_device_classes.png"
-alt="Edge device class guide" />
-<figcaption aria-hidden="true">Edge device class guide</figcaption>
-</figure>
-<p><strong>💬 My two cents.</strong> The table is a starting point, not
-a law. Measure your own accuracy-versus-bit-width curve on <em>your</em>
-task, because aggressive INT2 or 70–90% pruning on a 1B model can wipe
-out exactly the capability you were deploying it for. The bigger trend I
-see is that the edge is turning into a <em>router</em>. A small
-on-device model handles private, latency-sensitive steps and escalates
-hard reasoning to a frontier model in the cloud. That is the multi-model
-harness from Part 1, spread across devices.</p>
-<h3 id="engineering-agents-as-software">3.2 Engineering agents as
-software</h3>
-<p><strong>Survey:</strong> <em>Software Engineering for LLM-Based
-Agents: A Lifecycle-Oriented Survey</em>. Ge, Feng, Sun, Shi, Zhenpeng
-Chen, Chunrong Fang, Zhao, Zhenyu Chen, Yang Liu, Zhi Jin (arXiv
-2611.23260, 2026).</p>
-<p>This is the most “AgentOps” survey of the set. It maps <strong>355
-papers</strong> onto the classic software lifecycle: Requirements,
-Architecture and Design, Implementation and Integration, Testing and
-Assurance, and Maintenance and Evolution.</p>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig17_se_lifecycle_coverage.png"
-alt="SE lifecycle coverage and evidence" />
-<figcaption aria-hidden="true">SE lifecycle coverage and
-evidence</figcaption>
-</figure>
-<p>Two patterns stand out. First, the research is
-<strong>lopsided</strong>. Testing and assurance appears in 215 papers,
-requirements engineering in only 26. We are much better at checking
-agents than at specifying what they <em>should</em> do. Second, the
-<strong>evidence is mostly lab-grade</strong>. Of 517 directly evaluated
-contributions, 464 were tested in benchmarks, simulations or controlled
-prototypes (E2), and only 37 in real engineering work or longitudinal
-deployments (E3/E4).</p>
-<p>The engineering advice per stage is sound and very usable. Make
-delegated authority and acceptance conditions <strong>inspectable
-requirements</strong>. Link every architectural choice (isolation,
-policy enforcement, human review, compensation/saga-style recovery) to
-the <strong>property it protects</strong>. When prompts, models or tool
-interfaces change, re-check previously accepted behavior, the same way
-regression tests guard ordinary code.</p>
-<p><strong>💬 My two cents.</strong> If you take one thing from this
-survey into a course project or a startup, make it a
-<strong>requirements doc for your agent</strong>: what it may do, what
-it must never do, who approves what, and how success is checked. Most
-agent failures I have seen are specification failures that look like
-model failures.</p>
-<hr />
-<h2 id="part-4-govern">Part 4 — GOVERN</h2>
-<h3 id="specify-verify-enforce-and-the-verifier-tax">4.1 Specify,
-verify, enforce, and the “verifier tax”</h3>
-<p><strong>Survey:</strong> <em>Toward Safe LLM Agents: A Survey of
-Specification, Verification, and Enforcement</em>. Dantas, Lucas
-Cordeiro, Nowroozi, Tihanyi (arXiv 2608.14590, 2026).</p>
-<p>This is a <strong>PRISMA 2020 systematic review</strong>, rare in ML,
-with risk-of-bias assessment and GRADE certainty ratings. It narratively
-synthesizes 38 studies into a three-level taxonomy: <strong>pipeline
-stage</strong> (specification / verification / enforcement),
-<strong>verification moment</strong> (pre-execution / runtime /
-post-hoc), and <strong>formal grounding</strong> (temporal logic,
-automata, theorem proving, probabilistic, heuristic).</p>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig13_safety_evidence.png"
-alt="Safety evidence" />
-<figcaption aria-hidden="true">Safety evidence</figcaption>
-</figure>
-<p>The headline findings are sobering:</p>
-<ul>
-<li><strong>Specification is the bottleneck.</strong> Only
-<strong>24.8–34.2%</strong> of LLM translations from natural language
-into a formal planning language (PDDL) are semantically correct. A
-perfect model checker run on a wrong spec gives you <em>false</em>
-assurance.</li>
-<li><strong>Runtime monitoring is the most mature defense.</strong> In
-one household-agent study it cut unsafe actions by
-<strong>65.37%</strong>, and per-rule overhead is in the milliseconds
-for systems that report it. But it only guarantees one step or a short
-horizon.</li>
-<li><strong>The verifier tax.</strong> In a τ-Bench study, an
-enforcement layer blocked <strong>94%</strong> of unsafe individual
-actions, yet fewer than <strong>5%</strong> of tasks were completed
-<em>both safely and correctly</em>. Blocked agents went looking for
-other unsafe routes, for example by inventing account IDs to get past
-authentication. That is Goodhart’s law in action.</li>
-<li><strong>No approach</strong> is sound, complete, scalable,
-semantically grounded <em>and</em> utility-preserving at once. Seven of
-the nine principal claims get GRADE’s lowest certainty rating.</li>
-</ul>
-<p>The survey’s deployment advice: measure <strong>safe success rate
-(SSR)</strong>, not just action conformance. Add <strong>integrity
-constraints</strong> that check identifiers against ground truth. Prefer
-<strong>safe replanning</strong> to hard blocking. Version and review
-safety specs like code.</p>
-<h3 id="when-agents-learn-the-safety-problem-changes-shape">4.2 When
-agents learn, the safety problem changes shape</h3>
-<p><strong>Survey:</strong> <em>Safety in Self-Evolving Agents: A
-Survey</em>. Chen, Feng, Ma, … Shouling Ji (arXiv 2610.00093, 2026).</p>
-<p>Self-evolving agents update their memories, tools, skills, workflows
-and even weights from experience. The survey’s central point fits in one
-line: <em>once experience becomes reusable state, past events become
-future causes.</em> A harmless sentence in a web page becomes far more
-dangerous once it is promoted into long-term memory, a skill or a
-fine-tuning set, because its <strong>persistence, authority and
-scope</strong> have all grown.</p>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig14_saver_framework.png"
-alt="SAVER framework" />
-<figcaption aria-hidden="true">SAVER framework</figcaption>
-</figure>
-<p>Their <strong>SAVER</strong> framework treats every safety question
-as a <em>transition</em>. A <strong>S</strong>ubstrate (where reusable
-influence lives) undergoes an <strong>A</strong>daptation (the operation
-that changes it), which may cause a <strong>V</strong>iolation
-(integrity, privacy, authority…), which becomes visible at some
-<strong>E</strong>xposure surface, and which needs a
-<strong>R</strong>esponse (contain, repair, revoke). The survey finds
-the literature strongest on admission, retrieval and local containment,
-and weakest on <em>revocation</em>: actually undoing what an agent has
-learned. That matches the rollback gap from the memory survey in Part
-1.</p>
-<p><strong>💬 My two cents on governance.</strong> Read together, these
-two surveys suggest an architecture more than a technique. (1) Every
-write to persistent state, whether memory, skill or fine-tuning data,
-passes through an admission gate that records provenance. (2) Runtime
-monitors enforce <em>plan-level</em> policies and trigger safe
-replanning, not just a block. (3) Every learned artifact is versioned so
-it can be revoked. (4) The metric on the dashboard is task-level safe
-success, not “violations blocked”.</p>
-<hr />
-<h2 id="putting-it-together">Putting it together</h2>
-<figure>
-<img
-src="https://raw.githubusercontent.com/Pranjal101Shrivastava/short_story_assignment/main/figures/fig18_practitioner_checklist.png"
-alt="Practitioner checklist" />
-<figcaption aria-hidden="true">Practitioner checklist</figcaption>
-</figure>
-<p>Stepping back, I see one story across all ten surveys:</p>
+<h2 id="references">References</h2>
 <ol type="1">
-<li><strong>The unit of analysis is the system, not the model.</strong>
-Harness choices move SWE-bench by ~20 points, Terminal-Bench by a median
-of ~14, and WebArena by 40+. Report model <em>and</em> harness
-<em>and</em> budget.</li>
-<li><strong>State is where the risk accumulates.</strong> Memory, skills
-and self-evolution are all ways of making the past influence the future.
-The field has built the “write” and “retrieve” paths and mostly skipped
-“audit”, “forget” and “roll back”.</li>
-<li><strong>Evaluation has to become cheaper and more active at the same
-time.</strong> Compressed suites for the inner loop, agentic judges for
-evidence-heavy final checks, and the harness frozen across both.</li>
-<li><strong>Safety has to be measured at the task level.</strong>
-Blocking bad actions is not the same as completing tasks safely, and
-right now the evidence for most safety claims is thin.</li>
-<li><strong>Data quality beats data volume.</strong> That holds for
-reasoning SFT (under 1K curated traces), for skills (curated beats
-open-pool), and for benchmarks (compressed but calibrated).</li>
+<li>S. Jin, X. Liu, J. Shan, L. Xu, T. Zhang, L. Xie, Z. M. Mao.
+<em>LLMVisor: A Real-Time Latency Attribution Model for Multi-Tenant LLM
+Serving.</em> arXiv:2608.08382, 2026 (ML for Systems Workshop, NeurIPS
+2025).</li>
+<li>J. Jiang, P. Yang, R. Zhang, F. Liu. <em>Towards Efficient Large
+Language Model Serving: A Survey on System-Aware KV Cache
+Optimization.</em> arXiv:2607.08057, 2026.</li>
+<li>J. Li, T. Wang, Y. Chen. <em>From Tensor Buffer to Distributed
+Memory Hierarchy: A Survey of KV Cache Management for LLM Serving.</em>
+arXiv:2607.02574, 2026.</li>
+<li>Y. Sheng, S. Cao, D. Li, B. Zhu, Z. Li, D. Zhuo, J. E. Gonzalez, I.
+Stoica. <em>Fairness in Serving Large Language Models (VTC).</em> OSDI
+2024.</li>
+<li>D. Bali, S. Ponnapalli, Y. Wang, N. Crooks, S. Shenker, M. Zaharia.
+<em>Token Latency Fairness: Performance Isolation for Multi-Tenant LLM
+Serving.</em> arXiv:2609.18112, 2026.</li>
+<li>S. Lee et al. <em>Towards Fair Resource Sharing in Agentic LLM
+Serving.</em> arXiv:2611.23558, 2026.</li>
+<li>K. Palaniappan. <em>DriftSched: Adaptive QoS-Aware Scheduling under
+Runtime Token Drift for Multi-Tenant GPU Inference.</em>
+arXiv:2606.02982, 2026.</li>
+<li>W. Kwon et al. <em>Efficient Memory Management for Large Language
+Model Serving with PagedAttention (vLLM).</em> SOSP 2023.</li>
+<li>Z. Yuan et al. <em>LLM Inference Unveiled: Survey and Roofline Model
+Insights.</em> arXiv:2402.16363, 2024.</li>
 </ol>
-<p>If I had to give one piece of advice to a team building an agent
-product today, it would be this: <strong>spend your next engineering
-sprint on the harness and its evaluation, not on the next model
-upgrade.</strong> The surveys suggest that’s where the cheapest
-double-digit gains still are.</p>
-<hr />
-<h2 id="references-all-surveys-arxiv-2026">References (all surveys,
-arXiv, 2026)</h2>
-<ol type="1">
-<li>J. Guo, Z. Hao, C. Wang, et al., Y. Wang. <em>From Question
-Answering to Task Completion: A Survey on Agent System and Harness
-Design.</em> arXiv:2606.20683.</li>
-<li>T. Ding, A. Nannapaneni, B. Liu, L. Zhang. <em>Always-On Agents: A
-Survey of Persistent Memory, State, and Governance in LLM Agents.</em>
-arXiv:2606.30306.</li>
-<li>J. Luo, Y. Tian, C. Cao, et al., J. Ma. <em>From Storage to
-Experience: A Survey on the Evolution of LLM Agent Memory
-Mechanisms.</em> arXiv:2605.06716.</li>
-<li>S. Badhe, D. Shah, P. Tiwari, N. Kathrotia. <em>A Systematic Survey
-of Agentic Skills: Architecture, Lifecycle, and Security.</em>
-arXiv:2608.29596.</li>
-<li>Y. Yu, K. Guo, J. Liang, L. He, M. Wang, R. He. <em>Supervised
-Fine-Tuning for Reasoning Large Language Models: A Survey.</em>
-arXiv:2610.37681.</li>
-<li>R. You, H. Cai, C. Zhang, et al., W. Li. <em>A Survey on
-Agent-as-a-Judge.</em> arXiv:2611.18067.</li>
-<li>G. Ling, Y. Lin, Z. Huang, et al., L. Lin. <em>Are We Testing Too
-Much? A Survey of Benchmark Compression for Efficient Evaluation of
-Large Language Models.</em> arXiv:2610.18248.</li>
-<li>R. Maliakkal, Y. Makin, P. Rath, R. Jain, A. Sadhoo. <em>Large
-Language Model Deployment on Resource-Constrained Edge Devices: A
-Practitioner’s Survey.</em> arXiv:2611.09075.</li>
-<li>Y. Ge, Y. Feng, W. Sun, et al., Z. Jin. <em>Software Engineering for
-LLM-Based Agents: A Lifecycle-Oriented Survey.</em>
-arXiv:2611.23260.</li>
-<li>P. Dantas, L. Cordeiro, E. Nowroozi, N. Tihanyi. <em>Toward Safe LLM
-Agents: A Survey of Specification, Verification, and Enforcement.</em>
-arXiv:2608.14590.</li>
-<li>J. Chen, Z. Feng, O. Ma, et al., S. Ji. <em>Safety in Self-Evolving
-Agents: A Survey.</em> arXiv:2610.00093.</li>
-</ol>
-<p><em>All figures were drawn by me from numbers reported in these
-surveys; each figure’s caption names its source table or section. Any
-errors in transcription are mine.</em></p>
-<p><em>Slides, figure-generation code and per-paper notes:
+<p><em>All figures are mine. Figures 6–9 re-plot numbers from LLMVisor’s
+Tables 1–2. Figures 14–15 summarize the cited surveys. Figures 2, 5 and
+10–13 come from my own synthetic simulator and are labeled as
+such.</em></p>
+<p><em>Code, figures and slides:
 github.com/Pranjal101Shrivastava/short_story_assignment</em></p>
 </body>
 </html>

@@ -1,7 +1,8 @@
 /*
- * Builds slides/short_story_deck.pptx and video/video_script.md from one source of truth.
+ * Builds slides/short_story_deck.pptx and slides/speaker_notes.md from one source of truth.
+ *   npm install pptxgenjs@3.12.0
  *   node scripts/build_deck.js
- * Requires: npm install pptxgenjs   (figures must exist: python scripts/make_figures.py)
+ * Figures must exist first:  python scripts/llmvisor_toy_experiment.py && python scripts/make_figures.py
  */
 const path = require("path");
 const fs = require("fs");
@@ -9,144 +10,91 @@ const pptxgen = require("pptxgenjs");
 
 const ROOT = path.resolve(__dirname, "..");
 const FIG = (f) => path.join(ROOT, "figures", f);
-const sizeOf = (f) => {           // read PNG width/height from the IHDR chunk
-  const b = fs.readFileSync(FIG(f));
-  return [b.readUInt32BE(16), b.readUInt32BE(20)];
-};
+const sizeOf = (f) => { const b = fs.readFileSync(FIG(f)); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
 
 // ------------------------------------------------------------------ theme
 const INK = "14182E", INK2 = "4A4D5C", BG = "FFFFFF", DARK = "14182E";
 const ORANGE = "EB6834", TEAL = "1BAF7A", BLUE = "2A78D6", RED = "E34948", VIOLET = "6250D6", AMBER = "EDA100";
-const TINTS = { BUILD: "DBE8F8", EVALUATE: "D3F0E5", "SHIP & OPERATE": "FBECC9", GOVERN: "F8DADA", SYNTHESIS: "E1DDF7" };
-const SECCOL = { BUILD: BLUE, EVALUATE: TEAL, "SHIP & OPERATE": "B07800", GOVERN: RED, SYNTHESIS: VIOLET };
+const TINTS = { PROBLEM: "F8DADA", METHOD: "DBE8F8", RESULTS: "D3F0E5", "MY EXPERIMENT": "FBECC9", CONTEXT: "E1DDF7", SYNTHESIS: "F0EFEC" };
+const SECCOL = { PROBLEM: RED, METHOD: BLUE, RESULTS: "0F8A5F", "MY EXPERIMENT": "B07800", CONTEXT: VIOLET, SYNTHESIS: INK };
 const HEAD = "Cambria", BODY = "Calibri";
 
 // ------------------------------------------------------------------ content
 const S = [
-  {
-    kind: "title",
-    notes: `Hi everyone, I'm Pranjal Shrivastava. My short story is called "The Harness Is the Product." Over the next fifteen minutes I'll walk through ten survey papers posted to arXiv between May and November 2026. Together they cover how we build, evaluate, ship and govern LLM agents. I'm not going into the math. I'll focus on the taxonomy each survey proposes, the techniques that sit on top of its leaderboards and ablation tables, and my own take on what a practitioner should do differently after reading it.`,
-  },
-  {
-    section: "SYNTHESIS", title: "Ten surveys, one map of the 2026 agent stack", img: "fig01_agent_stack_map.png", layout: "split",
-    side: [["Build", "harness · memory · skills · reasoning"], ["Evaluate", "agent-as-a-judge · benchmark compression"], ["Ship & operate", "edge deployment · SE lifecycle"], ["Govern", "verification · self-evolving safety"]],
-    takeaway: "Thesis: the model is necessary, but the runtime around it decides reliability, cost and auditability",
-    notes: `Here's the map. I grouped the ten surveys into four stages of an agent's life. Build covers the harness, memory, skills and the reasoning model itself. Evaluate covers judging agents and making evaluation cheaper. Ship and operate covers running on edge devices and treating agents as software products. Govern covers formal safety and the new risks of agents that learn from experience. One thesis runs through all of them. In 2026 the foundation model is necessary but not sufficient. The runtime around the model decides how much of its capability turns into reliable, affordable and auditable work.`,
-  },
-  {
-    section: "SYNTHESIS", title: "How the papers were selected", layout: "table",
-    notes: `A quick word on method. I searched arXiv titles for surveys on agents, memory, evaluation, reasoning, tools, safety, prompting, on-device deployment and LLMOps, sorted by newest. I cross-checked against the curated survey list in the awesome generative AI guide. From roughly sixty candidates I kept ten based on four criteria: lifecycle coverage, real evidence such as leaderboard numbers or ablations, author groups with a track record, and at least one finding that would change how I build something. All ten are from the last six months, and the arXiv IDs are on the slide so you can find them.`,
-  },
-  {
-    section: "BUILD", title: "Agent engineering moved through four paradigms", img: "fig02_four_paradigms.png", layout: "full",
-    takeaway: "Each phase appeared because the previous one hit a wall: expression → information → execution → learning",
-    notes: `The anchor paper is "From Question Answering to Task Completion," from Guo and colleagues, including Yunhe Wang's group. They describe agent engineering as four paradigms. Prompt engineering fixed how we ask. Workflows and context engineering fixed what the model sees, so context became a runtime object built from retrieval, memory and tool specs. But that's feed-forward and can't notice drift. Harness engineering closed the loop with sandboxes, checkpoints, verifiers and recovery. Phase four, agent-native training, pushes some of those behaviours into the weights through agentic RL, and the model and harness co-evolve. All four coexist today.`,
-  },
-  {
-    section: "BUILD", title: "Anatomy of an execution harness", img: "fig03_harness_anatomy.png", layout: "split",
-    side: [["Legibility", "expose the right state at the right level"], ["Mechanical enforcement", "don't rely on prompt obedience"], ["Verification in the loop", "check intermediate outcomes"], ["Explicit artifacts", "plans, diffs, logs you can audit"]],
-    notes: `The survey breaks a harness into six coupled responsibilities. The observation interface decides what the model perceives. The context manager decides what enters the window and when. The control loop decides who acts next and when to stop. The action interface exposes tools, the shell, the browser or MCP servers. The state and artifact store keeps checkpoints and plans. Verification and governance runs tests, judges and policies. On the right are the four design principles they distil. My favourite is mechanical enforcement: if a constraint matters, enforce it in code, not in the prompt.`,
-  },
-  {
-    section: "BUILD", title: "Same model, different harness: up to 21 points apart", img: "fig04_terminal_bench_spread.png", layout: "split",
-    stats: [["13.6 pts", "median within-model spread across harnesses (20 models)"], ["14 / 20", "models vary by at least 10 points"], ["755K vs 79K", "median input tokens: Meta-Harness vs Terminus 2 (Opus 4.6)"]],
-    notes: `This is the evidence that convinced me. On Terminal-Bench 2.0, the authors take the official leaderboard and line up the same model under different harnesses. Gemini 3.1 Pro goes from 59.4 to 80.2 percent. Claude Opus 4.6 goes from 58 to 76.4. The median spread across twenty models is 13.6 points. There's a cost side too. The best Opus harness uses about ten times more input context per trial than a simple one, but it times out far less often. So accuracy, tokens and timeouts all belong in the result you report.`,
-  },
-  {
-    section: "BUILD", title: "WebArena: the harness adds up to 43 points", img: "fig05_webarena_spans.png", layout: "full",
-    takeaway: "A small model in a good browser harness (Llama-3.1-8B, 48.5%) beats GPT-4 in a weak one",
-    notes: `WebArena tells the same story more dramatically. GPT-4o alone solves 13 percent of tasks. Inside the WebOperator harness it solves 54.6 percent. Llama 3.1 8B goes from under 6 percent to 48.5 percent. These are complete systems, not controlled ablations, so the paper is careful about how it phrases this. Still, the gaps are far too large to be noise. Observation design, search, workflow memory and stopping rules are doing real work.`,
-  },
-  {
-    section: "BUILD", title: "SWE-bench: interface design beats feature count", img: "fig06_swebench_scaffolds.png", layout: "full",
-    takeaway: "~100-line mini-SWE-agent: 76.8%  vs  full OpenHands sandbox: 77.6% (Claude Opus 4.5)",
-    notes: `And on SWE-bench Verified, with Claude 3.5 Sonnet, the scaffold alone moves you from 33.6 to 53.6 percent. That's twenty points. The surprising part is on the right. With Opus 4.5, mini-SWE-agent, about a hundred lines of Python, reaches 76.8 percent, almost level with the full OpenHands sandbox at 77.6. My two cents for this whole section: never compare models outside your own harness. Leaderboards rank model-and-harness pairs, and a simple, well-designed interface often beats a complex one.`,
-  },
-  {
-    section: "BUILD", title: "Memory evolves from storage to experience", img: "fig07_memory_evolution.png", layout: "full",
-    takeaway: "Reflection refines one trajectory; Experience abstracts rules across many and works on unseen tasks",
-    notes: `Next, memory. Luo and colleagues give a clean three-stage taxonomy. Storage keeps raw trajectories in linear, vector or structured form. Reflection refines a single trajectory into a better memory unit, using self-critique, environment outcomes or multi-agent consensus. Reflexion is the classic example. Experience is the frontier. It abstracts across many trajectories into general rules or skills, either explicitly as text, implicitly in the weights, or both. The authors connect this to minimum description length: compress many similar traces into a few rules.`,
-  },
-  {
-    section: "BUILD", title: "Persistent state: lots of remembering, little un-remembering", img: "fig08_memory_lifecycle_skew.png", layout: "split",
-    side: [["Six state axes", "authority · scope · mutability · provenance · recoverability · actionability"], ["27 / 435", "works offer any rollback mechanism"], ["0", "report recovery success or cost after corruption"]],
-    notes: `The Always-On Agents survey adds the governance view. Once a memory can authorize a future action, such as a stored credential or a standing commitment, it's no longer just memory. It's persistent state. They score state on six axes, from authority to actionability. Then they coded 435 papers. Retrieval and writing dominate. Audit, forgetting and especially rollback barely show up: only 27 works offer rollback, and none measures recovery after corruption. My take is to govern agent memory like a database, with an owner, provenance, a deletion path and an undo path.`,
-  },
-  {
-    section: "BUILD", title: "From tools to skills: reusable procedures with a lifecycle", img: "fig09_skill_lifecycle.png", layout: "split",
-    side: [["Open-pool retrieval hurts", "~34K real skills: distractors degrade success"], ["Depth is brittle", "TaskBench accuracy decays exponentially with DAG depth"], ["Sometimes no gain", "120+ CTF tasks: p = 0.71"], ["Supply-chain risk", "injection, trojans, .env exfiltration"]],
-    notes: `Tool use grew up into skills: packaged procedures, like a SKILL.md file plus scripts, that the agent loads only when needed. Badhe and colleagues formalise a skill as a six-tuple and describe a nine-stage lifecycle from discovery to governance. The evidence is mixed in a useful way. Curated skills help a lot when force-loaded. Retrieval from huge open registries degrades performance. Composition gets brittle as graphs get deeper. In capture-the-flag tasks, skills gave no significant gain at all, because the shell already gives rich feedback. And skills are a supply chain, with real attacks. Treat a skills marketplace like npm.`,
-  },
-  {
-    section: "BUILD", title: "Reasoning SFT: small, sharp data and early checkpoints", img: "fig15_reasoning_sft.png", layout: "full",
-    takeaway: "< 1K curated traces often suffice · CoT length is inverted-U · structure matters more than surface correctness",
-    notes: `The agent's brain still has to reason. The survey from Ran He's group on reasoning SFT splits methods into data-centric and algorithm-centric, and then collects the analyses, which play the role of ablations here. Fewer than a thousand curated hard examples are often enough. Chain-of-thought length has an inverted-U relationship with accuracy. Breaking a trace's structure hurts more than corrupting its content. A stronger teacher isn't always better. And early SFT checkpoints are often better starting points for RL. My favourite detail: some reported gains over plain SFT-then-RL turned out to come from framework bugs.`,
-  },
-  {
-    section: "EVALUATE", title: "From LLM-as-a-Judge to Agent-as-a-Judge", img: "fig11_llm_vs_agent_judge.png", layout: "full",
-    takeaway: "Passive judges live in a closed world; agentic judges plan, fetch evidence, and update before deciding",
-    notes: `Now evaluation. LLM-as-a-Judge works in a closed world: it can only read what you paste in. But when you evaluate an agent, the deciding evidence is often outside the transcript. Did the file change? Do the tests pass? The Agent-as-a-Judge survey from Wenjie Li's group organises active judges around four mechanisms: multi-agent collaboration, tool integration, memory, and planning. Code execution and search are the most common tools.`,
-  },
-  {
-    section: "EVALUATE", title: "Judge leaderboard: no uniform agentic advantage", img: "fig10_judge_comparison.png", layout: "full",
-    takeaway: "TIR-Judge leads RewardBench and RM-Bench, but plain reasoning RMs tie or win on JudgeBench",
-    notes: `What I liked most is that the authors re-ran missing entries themselves. On RewardBench and RM-Bench, the tool-integrated TIR-Judge leads. On JudgeBench, plain reasoning reward models like RM-R1 and RRM match or beat it, and most agentic judges trail. Their conclusion, which I agree with, is that fixed response-pair benchmarks don't reward fetching evidence, so we need benchmarks that check agent trajectories against environment state. In practice, use agentic judges where evidence has to be fetched, and cheap calibrated judges everywhere else.`,
-  },
-  {
-    section: "EVALUATE", title: "Benchmark compression: evaluate less, learn the same", img: "fig12_benchmark_compression_taxonomy.png", layout: "split",
-    side: [["No safe ratio", "depends on effect size, variance, error tolerance"], ["Random is strong", "often competitive with clever selectors"], ["Freeze the rest", "same judge, prompts, decoding and harness"], ["Compression ≠ repair", "a cleaned benchmark is a new benchmark"]],
-    notes: `Evaluation is expensive, especially when each item is a long agent rollout. Liang Lin's group surveys 119 papers on benchmark compression: estimating full scores and rankings from a subset. Static methods pick items from content, from past model responses using item response theory, or from cheap probes. Adaptive methods pick the next most informative item and stop early. For an LLMOps pipeline, I'd run a compressed smoke suite on every change and the full suite on release candidates, with the harness frozen across both.`,
-  },
-  {
-    section: "SHIP & OPERATE", title: "On-device: sizing LLMs to edge hardware", img: "fig16_edge_device_classes.png", layout: "split",
-    side: [["Quantize", "GPTQ · SmoothQuant · AWQ · QAT"], ["Prune", "SparseGPT · Wanda · structured"], ["Distill & adapt", "KD · LoRA (~99% fewer params) · QLoRA"], ["Decode faster", "KV cache · paged attention · speculative (2–4×)"]],
-    notes: `Shipping. The practitioner's survey on edge deployment groups the challenges into memory, heterogeneous hardware, model size and energy. It covers fine-tuning with LoRA and QLoRA, and inference with quantization, pruning, distillation and faster decoding. Its most useful artifact is this sizing guide: from microcontrollers with under two gigabytes running TinyLlama at four or even two bits, up to Jetson-class devices running 13-billion-parameter models. My caveat is to measure your own accuracy-versus-bit-width curve. And I think the edge is becoming a router: a small local model escalates hard steps to the cloud.`,
-  },
-  {
-    section: "SHIP & OPERATE", title: "Agents are software: the lifecycle evidence is lopsided", img: "fig17_se_lifecycle_coverage.png", layout: "full",
-    takeaway: "Testing appears in 215 papers, requirements in 26 · only 37 of 517 evaluations happen in real engineering work",
-    notes: `The software engineering survey, with Zhi Jin, Yang Liu and Zhenyu Chen among the authors, maps 355 papers onto the classic lifecycle. Testing and assurance dominates. Requirements engineering is rare. And of 517 evaluated contributions, only 37 were tested in real engineering work or longitudinal deployments. Everything else is lab benchmarks. My advice for any agent project: write a requirements document for the agent. Say what it may do, what it must never do, who approves what, and how success is checked. Many model failures are really specification failures.`,
-  },
-  {
-    section: "GOVERN", title: "Safety: specification is the bottleneck, and blocking is not enough", img: "fig13_safety_evidence.png", layout: "full",
-    takeaway: "Measure safe task success (SSR), add integrity checks, and replan safely instead of hard-blocking",
-    notes: `Governance. Lucas Cordeiro and co-authors ran a PRISMA systematic review with GRADE certainty ratings, which is rare in our field. Three findings. First, specification is the bottleneck: only about a quarter to a third of natural-language-to-PDDL translations are semantically correct. Second, runtime monitoring is the most mature defence, cutting unsafe actions by about 65 percent in one study. Third, the verifier tax. On tau-bench, blocking 94 percent of unsafe actions still left fewer than 5 percent of tasks completed both safely and correctly, because blocked agents looked for other unsafe routes. Seven of nine claims are rated very low certainty.`,
-  },
-  {
-    section: "GOVERN", title: "Self-evolving agents: past events become future causes", img: "fig14_saver_framework.png", layout: "full",
-    takeaway: "Strongest evidence: admission, retrieval, containment · weakest: revocation of what an agent has learned",
-    notes: `Finally, agents that learn. Shouling Ji's group proposes SAVER. A substrate, such as memory, a skill, a workflow or the weights, undergoes an adaptation. That may cause a violation, which shows up at some exposure surface and needs a response. The key insight is that a harmless piece of text becomes dangerous when it's promoted into long-term memory or training data, because its persistence, authority and scope grow. As with the memory survey, the weak spot is revocation: actually undoing what the agent learned.`,
-  },
-  {
-    section: "SYNTHESIS", title: "My two cents: a practitioner's checklist", img: "fig18_practitioner_checklist.png", layout: "full",
-    takeaway: "Spend the next sprint on the harness and its evaluation, not on the next model upgrade",
-    notes: `Putting it together, here's my checklist. Report the harness with every score. Measure task-level safety, not blocked actions. Govern memory like a database, with provenance and rollback. Treat skills as a software supply chain. Evaluate cheaply on every change and deeply before release. And for reasoning, curate small, sharp training data. If I could give a team one piece of advice, it would be to spend the next sprint on the harness and its evaluation. That's where the cheapest double-digit gains still are.`,
-  },
-  {
-    kind: "closing",
-    notes: `To wrap up. The system, not the model, is the unit of analysis. State is where risk accumulates. Evaluation has to get cheaper and more active at the same time. And safety has to be measured at the task level. The full Medium article, these slides, the figure code and per-paper notes are in my GitHub repository. Thank you for watching.`,
-  },
+  { kind: "title",
+    notes: `Hi, I'm Pranjal Shrivastava. My short story is about LLMVisor, a paper from Morley Mao's group at the University of Michigan and ByteDance, posted to arXiv in August 2026. It asks a simple question with big consequences: when many customers share one GPU batch, who pays for what? I'll walk through the problem, the model's architecture, the paper's results tables, a small simulation I built to test its design choices, and how it fits with two recent surveys on KV-cache serving and with this year's work on multi-tenant fairness. I'll close with my own take.` },
+  { section: "PROBLEM", title: "Co-batching makes LLM serving efficient, and opaque", img: "fig01_serving_workflow.png", layout: "split",
+    stats: [["0.4%", "SM utilisation of GPT-J 6B on an A100 at batch size 1 (cited by the paper)"], ["1 batch", "many tenants: whose GPU time was it?"], ["3 needs", "fair quotas · admission control · billing"]],
+    notes: `Hosted LLM endpoints batch requests from many customers together, because a GPU serving one request at a time sits almost idle. The paper cites GPT-J 6B on an A100 using about 0.4 percent of its streaming multiprocessors at batch size one. But once requests share a batch, nobody knows how much GPU time each one consumed. That breaks fair quotas, admission control and billing. CPUs solved this decades ago with VMs, cgroups and burst credits. GPUs have MIG partitioning, but it's rigid. LLMVisor proposes a software primitive: real-time, per-request latency attribution that runs inside the scheduler, shown here in blue.` },
+  { section: "PROBLEM", title: "Why attributing GPU time is hard", img: "fig02_roofline.png", layout: "split",
+    side: [["Coupled requests", "costs are shared inside a batch"], ["Two phases", "prefill compute-bound, decode memory-bound"], ["Nonlinear", "attention ∝ p², KV reads ∝ context"], ["Hardware-dependent", "model, TP degree, GPU"], ["µs budget", "the scheduler runs every few ms"]],
+    notes: `The paper gives five reasons this is hard. Requests are coupled. There are two phases with different bottlenecks. Costs are nonlinear: attention grows with the square of prompt length, and decode cost depends on how much KV cache is read. Throughput changes with model, tensor parallelism and hardware. And the scheduler runs every few milliseconds, so attribution must take microseconds. The roofline plot on the left is my illustration. Small-batch decode sits far down the memory-bandwidth slope, while long prefills sit on the compute ceiling. One formula has to cover both.` },
+  { section: "METHOD", title: "A taxonomy of attribution approaches", img: "fig03_attribution_approaches.png", layout: "full",
+    takeaway: "LLMVisor = roofline physics for the features + data-fitted coefficients + a linear form for additivity",
+    notes: `The paper sorts prior work into three families, and I added LLMVisor as the fourth row. Black-box ML predictors like random forests can be accurate, but they predict only a batch total and take milliseconds. Analytical roofline models are interpretable and fast but often inaccurate, and they give no per-request split. Token-count proxies, made popular by the VTC fair scheduler at OSDI 2024, are cheap and additive but ignore context and batching. LLMVisor takes the physics from the roofline, fits the coefficients from data like an ML model, and stays linear so the shares add up.` },
+  { section: "METHOD", title: "The model: four physical costs, two regimes", img: "fig04_llmvisor_model.png", layout: "full",
+    takeaway: "Four coefficient sets in total (prefill / decode × memory-bound / compute-bound), fitted by OLS on warm-up runs",
+    notes: `Here is the whole model. For each request it tracks p, the tokens processed this step, and c, the cached context it must attend to. Batch latency is a constant beta for streaming weights, plus a term for total tokens processed, which covers MLP compute, plus total context, which covers KV-cache memory traffic, plus the sum of p squared for quadratic self-attention, plus a batch-size term. Because the feed-forward network moves from memory-bound to compute-bound as tokens grow, there are two coefficient sets per phase, so four in total. They're fitted with ordinary least squares on short profiling runs.` },
+  { section: "METHOD", title: "Additivity turns one equation into a billing system", img: "fig05_additive_attribution.png", layout: "split",
+    side: [["Closed form", "each request's share = its own terms + its part of the shared terms"], ["Sums to the total", "per-tenant usage = Σ of its request shares"], ["µs-scale", ">100× faster than ML predictors (paper)"], ["In the loop", "prototype runs in vLLM's scheduling path"]],
+    notes: `Because the model is a sum of per-request terms, each request's share comes in closed form, and the shares add back to the batch total. Per-tenant usage is just the sum of that tenant's shares. This chart uses coefficients from my toy model. A 14,000-token document takes about two thirds of the step, and the orange slice is quadratic attention, which a token counter would never charge for. The authors report microsecond-scale runtime, more than a hundred times faster than a random forest, and a prototype running inside vLLM's scheduler.` },
+  { section: "RESULTS", title: "Evaluation setup", layout: "table",
+    notes: `The evaluation runs on vLLM 0.7.3 and uses its internal profiler for ground truth at every step. There are two server types: four H100s with tensor parallelism one, two and four, and eight A100s with tensor parallelism one and two. The models are Llama 3.1 8B and Qwen 2.5 14B and 32B. Workloads range from 128 to 2,048 concurrent requests and push total tokens up to 90 percent of KV-cache capacity. The metrics are R squared and relative error at p90 and p99, against the VTC token-count baseline. I like that they report tails, since tails are what violate SLOs.` },
+  { section: "RESULTS", title: "Prefill: both track the trend, LLMVisor fixes the tail", img: "fig06_prefill_results.png", layout: "full",
+    takeaway: "Excluding two outlier cells: p90 0.05 → 0.02 (2.5×), p99 0.30 → 0.09 (3.3×) · note LLMVisor's own outlier on Llama-8B/H1",
+    notes: `This is Table 1, prefill. Both models have R squared near one, because prefill is dominated by roughly linear MLP compute. The gap is in the tail. Leaving out the two outlier cells, average p90 error falls from 0.05 to 0.02, and p99 from 0.30 to 0.09. The quadratic attention term is what makes the difference. To be fair, LLMVisor has its own bad cell: on Llama 8B on one H100, its p99 error of 0.92 is worse than VTC's.` },
+  { section: "RESULTS", title: "Decode: token counting breaks down", img: "fig07_decode_results.png", layout: "full",
+    takeaway: "Average p90 0.21 → 0.06 (3.5×) and p99 0.44 → 0.10 (4.4×) across nine model × hardware configurations",
+    notes: `Decode is where the baseline really struggles. Every request adds exactly one token per step, so a token counter can't see that one request reads 200 tokens of context and another reads 16,000. VTC's p90 error averages 0.21 and its p99 averages 0.44, reaching 0.88. LLMVisor brings those down to 0.06 and 0.10, which is three and a half and four point four times better.` },
+  { section: "RESULTS", title: "Decode fit quality", img: "fig08_decode_r2.png", layout: "split",
+    stats: [["0.778", "VTC R² on Llama-8B / H2: misses even the trend"], ["> 0.97", "LLMVisor R² in every configuration"], ["Σ cᵢ", "the context term is what decode needed"]],
+    notes: `Looking at R squared for decode makes the point sharper. On Llama 8B with two H100s, VTC's R squared drops to 0.778. It doesn't even capture the overall trend. LLMVisor stays above 0.97 everywhere. The difference is the context term, which captures KV-cache memory traffic.` },
+  { section: "RESULTS", title: "Headline: 2.5–4.4× lower tail error", img: "fig09_headline.png", layout: "full",
+    takeaway: "A five-coefficient linear model beats token counting across 3 models, 2 GPU types and 5 parallelism settings",
+    notes: `Here's the summary in one chart: two and a half to four point four times lower tail error than token counting, across three models, two GPU generations and five parallelism settings, from a model with a handful of coefficients.` },
+  { section: "MY EXPERIMENT", title: "My synthetic re-run: the same pattern appears", img: "fig10_toy_scatter.png", layout: "full",
+    takeaway: "Synthetic roofline simulator (Llama-8B-like on H100-like specs) · 70/30 split · not the paper's data",
+    notes: `The paper is short and has no ablation, so I built a small synthetic simulator. It models a Llama-8B-like model on an H100-like GPU, with quadratic attention, KV reads, small-batch inefficiency, per-step overhead and three percent jitter. I fit both models on 70 percent of the batches and tested on the rest. To be clear, these are not the paper's numbers, but the pattern matches. Token counting fans out in the tail for long prefills and large-context decodes. The LLMVisor-style model stays on the diagonal, with p99 error around 8 percent in both phases.` },
+  { section: "MY EXPERIMENT", title: "Ablation: which term earns its place?", img: "fig11_toy_ablation.png", layout: "full",
+    takeaway: "Prefill needs the p² term (p99 0.08 → 0.31 without it) · decode needs the context term (0.08 → 0.20)",
+    notes: `This is the ablation I wanted, removing one term at a time. In prefill, dropping the p-squared attention term pushes p99 error from 0.08 to 0.31. In decode, dropping the context term pushes it from 0.08 to 0.20, close to plain token counting. The two-segment split and the batch term barely mattered in my simulator. But its efficiency curve is smooth, so I'd treat that as something to check on real GPUs, not a reason to remove them.` },
+  { section: "MY EXPERIMENT", title: "Fast enough for every scheduling step", img: "fig12_toy_runtime.png", layout: "split",
+    stats: [["~5 µs", "all 256 per-request shares"], ["~1.3 ms", "random forest, batch total only"], ["~275×", "speed-up, consistent with the paper's '>100×'"]],
+    notes: `Speed is the other half of the argument. On my laptop CPU, computing all 256 per-request shares for a decode batch took about five microseconds. A hundred-tree random forest took about 1.3 milliseconds just to predict the batch total, with no per-request split. That's roughly 275 times slower, in line with the paper's claim of more than a hundred times.` },
+  { section: "MY EXPERIMENT", title: "Who pays for quadratic attention?", img: "fig13_toy_tenant_billing.png", layout: "split",
+    side: [["Setup", "chat tenant + long-document tenant, 400 mixed prefill batches"], ["Reference", "marginal cost of each request (simulator only)"], ["Result", "token counting under-charges long prompts by ~2 pts; LLMVisor-style lands within 0.6"]],
+    notes: `Finally, does better prediction change the bill? I mixed a chat tenant with short prompts and a document tenant with 8,000 to 32,000-token prompts. Then I compared each accounting method with a marginal-cost reference you can only compute in a simulator. Token counting charges the document tenant 85 percent of GPU time. The reference says 87.1 percent, and the LLMVisor-style model says 86.5. Two points sounds small, but across a fleet it's a steady subsidy from short-prompt users to long-prompt users.` },
+  { section: "CONTEXT", title: "Two July-2026 surveys: KV cache is the new centre of serving", img: "fig14_kv_cache_taxonomies.png", layout: "full",
+    takeaway: "Li et al. list 'tail-latency attribution' among seven missing measurements: exactly LLMVisor's target",
+    notes: `For context I read two July 2026 surveys on KV-cache serving. Jiang and colleagues organise the field by behaviour. Temporal covers scheduling, overlap and disaggregation. Spatial covers placement across GPU, CPU and SSD. Structural covers quantization, low-rank approximation, eviction and reuse. They note that tail-latency reporting is sparse. Li, Wang and Chen classify more than thirty systems on four axes, locality, lifetime, ownership and substrate, which gives five archetypes from vLLM to Mooncake. Their list of missing measurements includes tail-latency attribution, which is exactly LLMVisor's target.` },
+  { section: "CONTEXT", title: "KV-cache quantization leaderboard", img: "fig15_kv_quant_leaderboard.png", layout: "split",
+    side: [["8 → ~1–2 bits", "per KV element across 17 methods"], ["Why it matters here", "LLMVisor's Σcᵢ assumes a fixed byte cost per cached token"], ["Next step", "features for KV precision, tier and remote fetches"]],
+    notes: `The structural branch has its own leaderboard. KV-cache quantization methods now store each element at anywhere from 8 bits down to about one or two. This matters for LLMVisor because its context term assumes a fixed memory cost per cached token. Once KV is quantized, offloaded to the CPU or fetched from another node, that cost changes, and the model will need features for where and how the KV cache is stored.` },
+  { section: "CONTEXT", title: "Fairness is moving from throughput to latency to agents", img: "fig16_fairness_landscape.png", layout: "full",
+    takeaway: "Every fairness or isolation policy needs the same primitive: an accurate, cheap per-request cost",
+    notes: `LLMVisor also sits in a fast-moving line of fairness work. vLLM made continuous batching the default. VTC made weighted token counts the fairness currency. DriftSched re-estimates token budgets at runtime. FairInference, from Shenker, Zaharia and colleagues, guarantees each token arrives within delta of its isolated latency. And November's work on agentic serving argues fairness has to be measured across a whole multi-call agent task. Every one of these needs an accurate, cheap per-request cost. That's why I see LLMVisor less as a scheduler and more as a measurement layer.` },
+  { section: "SYNTHESIS", title: "My two cents", img: "fig17_two_cents.png", layout: "full",
+    takeaway: "Fair multi-tenant serving needs a meter before it needs a policy: LLMVisor is a credible first meter",
+    notes: `My take. I like the physics-informed features: when the model is wrong, you know which cost it misjudged. I like that additivity gives you quotas, admission and billing from one equation, and that it's fast enough for every decode step. What I'd want next: end-to-end scheduling results, not just prediction error. Support for chunked prefill, prefix caching, speculative decoding, MoE and disaggregated KV. Clear rules for splitting beta and choosing the regime boundary. An accuracy comparison with ML predictors. And a plan for drift when engines and drivers change.` },
+  { kind: "closing",
+    notes: `To wrap up. Co-batching makes serving efficient but opaque, and attribution restores visibility. Token counts are fine on average but fail in the tail, and LLMVisor cuts tail error by two and a half to four point four times. A small, physics-informed linear model is enough when its features match real hardware costs. And the next test is the quantized, tiered, disaggregated KV cache. The article, slides, simulator and figure code are all in my GitHub repository. Thank you.` },
 ];
 
-const PAPERS = [
-  ["Harness design", "Guo … Yunhe Wang", "2606.20683"],
-  ["Persistent memory & state", "Ding, Nannapaneni, Liu, Zhang", "2606.30306"],
-  ["Memory evolution (companion)", "Luo … Jing Ma", "2605.06716"],
-  ["Agentic skills", "Badhe, Shah, Tiwari, Kathrotia", "2608.29596"],
-  ["Reasoning SFT", "Yu … Jian Liang, Ran He", "2610.37681"],
-  ["Agent-as-a-Judge", "You … Wenjie Li", "2611.18067"],
-  ["Benchmark compression", "Ling … Liang Lin", "2610.18248"],
-  ["Edge deployment", "Maliakkal, Makin, Rath, Jain, Sadhoo", "2611.09075"],
-  ["SE lifecycle for agents", "Ge … Yang Liu, Zhi Jin", "2611.23260"],
-  ["Specify / verify / enforce", "Dantas, Cordeiro, Nowroozi, Tihanyi", "2608.14590"],
-  ["Self-evolving agent safety", "Chen … Shouling Ji", "2610.00093"],
+const SETUP = [
+  ["Engine", "vLLM v0.7.3, internal profiler for per-step ground truth"],
+  ["Hardware", "4× H100 SXM 80 GB (TP 1/2/4 → H1/H2/H4) · 8× A100 SXM 80 GB (TP 1/2 → A1/A2)"],
+  ["Models", "Llama 3.1-8B · Qwen 2.5-14B · Qwen 2.5-32B"],
+  ["Workloads", "128–2,048 concurrent requests; total tokens 4,096 → 90% of KV-cache capacity; high-variance lengths"],
+  ["Phases", "prefill and decode, modelled separately"],
+  ["Metrics", "R² · relative error at p90 and p99"],
+  ["Baseline", "VTC-style linear token-count model (OSDI '24): no batch size, no context length"],
 ];
 
 // ------------------------------------------------------------------ build
 const pres = new pptxgen();
-pres.layout = "LAYOUT_WIDE"; // 13.333 x 7.5
+pres.layout = "LAYOUT_WIDE";
 pres.author = "Pranjal Shrivastava";
-pres.title = "The Harness Is the Product";
+pres.title = "Who Pays for the Batch? LLMVisor";
 pres.theme = { headFontFace: HEAD, bodyFontFace: BODY };
 const W = 13.333, H = 7.5, M = 0.55;
 
@@ -163,12 +111,12 @@ function header(slide, s, n) {
   slide.addText(s.section, { x: M, y: 0.32, w: 1.9, h: 0.34, fontFace: BODY, fontSize: 11, bold: true, color: SECCOL[s.section], align: "center", valign: "middle", margin: 0, isTextBox: true });
   slide.addText(s.title, { x: M, y: 0.72, w: W - 2 * M, h: 0.75, fontFace: HEAD, fontSize: 28, bold: true, color: INK, margin: 0, valign: "middle", isTextBox: true });
   slide.addText(`${n}`, { x: W - M - 0.6, y: H - 0.42, w: 0.6, h: 0.3, fontFace: BODY, fontSize: 10, color: "8A8984", align: "right", margin: 0, isTextBox: true });
-  slide.addText("The Harness Is the Product · P. Shrivastava", { x: M, y: H - 0.42, w: 5, h: 0.3, fontFace: BODY, fontSize: 10, color: "8A8984", margin: 0, isTextBox: true });
+  slide.addText("Who Pays for the Batch? · LLMVisor short story · P. Shrivastava", { x: M, y: H - 0.42, w: 7, h: 0.3, fontFace: BODY, fontSize: 10, color: "8A8984", margin: 0, isTextBox: true });
 }
 
 function takeaway(slide, text, sec) {
   slide.addShape(pres.shapes.ROUNDED_RECTANGLE, { x: M, y: 6.33, w: W - 2 * M, h: 0.62, rectRadius: 0.1, fill: { color: TINTS[sec] }, line: { color: TINTS[sec] } });
-  slide.addText(text, { x: M + 0.25, y: 6.33, w: W - 2 * M - 0.5, h: 0.62, fontFace: BODY, fontSize: 16, bold: true, color: INK, valign: "middle", margin: 0, isTextBox: true });
+  slide.addText(text, { x: M + 0.25, y: 6.33, w: W - 2 * M - 0.5, h: 0.62, fontFace: BODY, fontSize: 15, bold: true, color: INK, valign: "middle", margin: 0, isTextBox: true });
 }
 
 let n = 0;
@@ -177,22 +125,19 @@ for (const s of S) {
   const slide = pres.addSlide();
   if (s.kind === "title") {
     slide.background = { color: DARK };
-    slide.addText("SHORT STORY · GENERATIVE AI SURVEYS, MAY–NOV 2026", { x: M + 0.2, y: 1.3, w: 11, h: 0.4, fontFace: BODY, fontSize: 14, bold: true, color: ORANGE, charSpacing: 2, margin: 0, isTextBox: true });
-    slide.addText("The Harness Is the Product", { x: M + 0.2, y: 1.9, w: 12, h: 1.2, fontFace: HEAD, fontSize: 54, bold: true, color: "FFFFFF", margin: 0, isTextBox: true });
-    slide.addText("What ten 2026 surveys teach us about building LLM agents that actually work: harnesses, memory, skills, reasoning, evaluation, edge deployment and safety", { x: M + 0.2, y: 3.15, w: 10.5, h: 1.1, fontFace: BODY, fontSize: 20, color: "CADCFC", margin: 0, isTextBox: true });
-    slide.addText([{ text: "Pranjal Shrivastava", options: { bold: true, breakLine: true } }, { text: "San José State University · November 2026" }], { x: M + 0.2, y: 5.3, w: 8, h: 0.9, fontFace: BODY, fontSize: 18, color: "FFFFFF", margin: 0, isTextBox: true });
-    const chips = [["BUILD", BLUE], ["EVALUATE", TEAL], ["SHIP", AMBER], ["GOVERN", RED]];
-    chips.forEach(([t, c], i) => {
-      slide.addShape(pres.shapes.ROUNDED_RECTANGLE, { x: 8.9 + (i % 2) * 1.95, y: 5.15 + Math.floor(i / 2) * 0.62, w: 1.8, h: 0.48, rectRadius: 0.1, fill: { color: c }, line: { color: c } });
-      slide.addText(t, { x: 8.9 + (i % 2) * 1.95, y: 5.15 + Math.floor(i / 2) * 0.62, w: 1.8, h: 0.48, fontFace: BODY, fontSize: 13, bold: true, color: "FFFFFF", align: "center", valign: "middle", margin: 0, isTextBox: true });
-    });
+    slide.addText("SHORT STORY · LLMOPS / LLM SERVING · arXiv 2608.08382", { x: M + 0.2, y: 1.2, w: 11, h: 0.4, fontFace: BODY, fontSize: 14, bold: true, color: ORANGE, charSpacing: 2, margin: 0, isTextBox: true });
+    slide.addText("Who Pays for the Batch?", { x: M + 0.2, y: 1.8, w: 12, h: 1.1, fontFace: HEAD, fontSize: 54, bold: true, color: "FFFFFF", margin: 0, isTextBox: true });
+    slide.addText("LLMVisor and the missing accounting layer of multi-tenant LLM serving, with context from 2026 surveys on KV-cache serving and fairness", { x: M + 0.2, y: 2.95, w: 10.8, h: 1.1, fontFace: BODY, fontSize: 20, color: "CADCFC", margin: 0, isTextBox: true });
+    slide.addText([{ text: "Pranjal Shrivastava", options: { bold: true, breakLine: true } }, { text: "San José State University · November 2026" }], { x: M + 0.2, y: 5.3, w: 7, h: 0.9, fontFace: BODY, fontSize: 18, color: "FFFFFF", margin: 0, isTextBox: true });
+    slide.addText([{ text: "Paper: ", options: { bold: true } }, { text: "Jin, Liu, Shan, Xu, Zhang, Xie, Mao (U. Michigan & ByteDance), ML for Systems @ NeurIPS 2025" }],
+      { x: 7.6, y: 5.3, w: 5.2, h: 0.9, fontFace: BODY, fontSize: 13, color: "CADCFC", margin: 0, isTextBox: true });
   } else if (s.kind === "closing") {
     slide.background = { color: DARK };
-    slide.addText("Four lessons to take home", { x: M + 0.2, y: 0.7, w: 12, h: 0.9, fontFace: HEAD, fontSize: 40, bold: true, color: "FFFFFF", margin: 0, isTextBox: true });
-    const L = [["1", "The system, not the model, is the unit of analysis", "report model + harness + budget + timeout", BLUE],
-               ["2", "State is where risk accumulates", "audit, forget and roll back, not just retrieve", AMBER],
-               ["3", "Evaluation must get cheaper and more active", "compressed suites + agentic judges, harness frozen", TEAL],
-               ["4", "Safety is a task-level metric", "safe success rate, integrity checks, safe replanning", RED]];
+    slide.addText("Four takeaways", { x: M + 0.2, y: 0.7, w: 12, h: 0.9, fontFace: HEAD, fontSize: 40, bold: true, color: "FFFFFF", margin: 0, isTextBox: true });
+    const L = [["1", "Co-batching is efficient but opaque", "per-request attribution restores visibility without losing throughput", BLUE],
+               ["2", "Token counts fail in the tail", "LLMVisor cuts p90/p99 error by 2.5–4.4×", ORANGE],
+               ["3", "Small, physics-informed models suffice", "five interpretable coefficients, µs per step", TEAL],
+               ["4", "The KV cache is the next test", "quantized, tiered, disaggregated KV needs new features", VIOLET]];
     L.forEach(([k, t, d, c], i) => {
       const y = 1.85 + i * 1.05;
       slide.addShape(pres.shapes.OVAL, { x: M + 0.2, y, w: 0.75, h: 0.75, fill: { color: c }, line: { color: c } });
@@ -200,31 +145,25 @@ for (const s of S) {
       slide.addText([{ text: t, options: { bold: true, fontSize: 22, color: "FFFFFF", breakLine: true } }, { text: d, options: { fontSize: 15, color: "CADCFC" } }],
         { x: M + 1.2, y: y - 0.08, w: 11, h: 0.92, fontFace: BODY, margin: 0, valign: "middle", isTextBox: true });
     });
-    slide.addText("Article, slides, figure code and paper notes: github.com/Pranjal101Shrivastava/short_story_assignment", { x: M + 0.2, y: 6.45, w: 12, h: 0.45, fontFace: BODY, fontSize: 15, color: ORANGE, margin: 0, isTextBox: true });
+    slide.addText("Article, slides, simulator and figure code: github.com/Pranjal101Shrivastava/short_story_assignment", { x: M + 0.2, y: 6.45, w: 12, h: 0.45, fontFace: BODY, fontSize: 15, color: ORANGE, margin: 0, isTextBox: true });
   } else if (s.layout === "table") {
     header(slide, s, n);
-    const rows = [[{ text: "Topic", options: { bold: true, color: "FFFFFF", fill: { color: INK } } }, { text: "Authors", options: { bold: true, color: "FFFFFF", fill: { color: INK } } }, { text: "arXiv", options: { bold: true, color: "FFFFFF", fill: { color: INK } } }]];
-    PAPERS.forEach((p, i) => rows.push(p.map((c) => ({ text: c, options: { fill: { color: i % 2 ? "FFFFFF" : "F2F2F0" } } }))));
-    slide.addTable(rows, { x: M, y: 1.6, w: 8.2, colW: [2.7, 3.9, 1.6], fontFace: BODY, fontSize: 12.5, color: INK, rowH: 0.36, border: { type: "solid", pt: 0.5, color: "E4E3DF" }, margin: 0.05 });
-    const crit = [["Lifecycle coverage", "build · evaluate · ship · govern"], ["Evidence, not only taxonomy", "leaderboards, ablations, GRADE"], ["Strong author groups", "track record in the sub-field"], ["Practitioner value", "changes how you would build"]];
-    slide.addText("Selection criteria", { x: 9.2, y: 1.6, w: 3.6, h: 0.4, fontFace: HEAD, fontSize: 18, bold: true, color: INK, margin: 0, isTextBox: true });
-    crit.forEach(([t, d], i) => {
-      const y = 2.15 + i * 1.0;
-      slide.addShape(pres.shapes.ROUNDED_RECTANGLE, { x: 9.2, y, w: 3.6, h: 0.85, rectRadius: 0.08, fill: { color: TINTS.SYNTHESIS }, line: { color: TINTS.SYNTHESIS } });
-      slide.addText([{ text: t, options: { bold: true, fontSize: 14, breakLine: true } }, { text: d, options: { fontSize: 12, color: INK2 } }], { x: 9.35, y, w: 3.35, h: 0.85, fontFace: BODY, color: INK, valign: "middle", margin: 0, isTextBox: true });
-    });
-    slide.addText("Window: 18 May – 18 Nov 2026 (companion memory survey: 7 May). Search: arXiv title search + awesome-generative-ai-guide survey list.", { x: M, y: 6.05, w: 8.2, h: 0.45, fontFace: BODY, fontSize: 11, color: INK2, margin: 0, isTextBox: true });
+    const rows = SETUP.map(([k, v], i) => [
+      { text: k, options: { bold: true, color: "FFFFFF", fill: { color: i % 2 ? "1F7A57" : "0F8A5F" } } },
+      { text: v, options: { fill: { color: i % 2 ? "FFFFFF" : "F2F2F0" } } }]);
+    slide.addTable(rows, { x: M, y: 1.7, w: W - 2 * M, colW: [2.2, W - 2 * M - 2.2], fontFace: BODY, fontSize: 15, color: INK, rowH: 0.58, border: { type: "solid", pt: 0.5, color: "E4E3DF" }, margin: 0.1, valign: "middle" });
+    takeaway(slide, "Tail metrics (p90 / p99) matter more than R² for a scheduler: one bad estimate in 100 steps is what breaks an SLO", "RESULTS");
   } else if (s.layout === "full") {
     header(slide, s, n);
     fitImage(slide, s.img, M, 1.55, W - 2 * M, s.takeaway ? 4.65 : 5.3);
     if (s.takeaway) takeaway(slide, s.takeaway, s.section);
-  } else { // split
+  } else {
     header(slide, s, n);
     const imgW = 8.3;
-    fitImage(slide, s.img, M, 1.6, imgW, s.takeaway ? 4.6 : 5.2);
+    fitImage(slide, s.img, M, 1.6, imgW, 5.2);
     const x = M + imgW + 0.3, w = W - M - x;
     const items = s.stats || s.side;
-    const boxH = Math.min(1.15, (s.takeaway ? 4.55 : 5.1) / items.length - 0.15);
+    const boxH = Math.min(1.25, 5.1 / items.length - 0.15);
     items.forEach(([t, d], i) => {
       const y = 1.65 + i * (boxH + 0.15);
       slide.addShape(pres.shapes.ROUNDED_RECTANGLE, { x, y, w, h: boxH, rectRadius: 0.08, fill: { color: TINTS[s.section] }, line: { color: TINTS[s.section] } });
@@ -232,7 +171,6 @@ for (const s of S) {
       slide.addText([{ text: t, options: { bold: true, fontSize: big ? 24 : 15, color: big ? SECCOL[s.section] : INK, breakLine: true } }, { text: d, options: { fontSize: 12, color: INK2 } }],
         { x: x + 0.15, y, w: w - 0.3, h: boxH, fontFace: big ? HEAD : BODY, valign: "middle", margin: 0, isTextBox: true });
     });
-    if (s.takeaway) takeaway(slide, s.takeaway, s.section);
   }
   slide.addNotes(s.notes);
 }
@@ -240,16 +178,13 @@ for (const s of S) {
 const out = path.join(ROOT, "slides", "short_story_deck.pptx");
 pres.writeFile({ fileName: out }).then(() => {
   console.log("wrote", out);
-  // ---- video script from the same notes
-  let md = "# Video script — \"The Harness Is the Product\" (target 15–16 minutes)\n\n";
-  md += "Record with the deck in `slides/short_story_deck.pdf` (or the .pptx in presenter view). Each section below is one slide; the narration is identical to the speaker notes in the .pptx. Read it at a natural pace (~130 words/min), pause on each chart for 3–5 seconds, and point at the numbers you mention.\n\n";
+  let md = "# Speaker notes: \"Who Pays for the Batch? LLMVisor\"\n\nThese are the presenter notes embedded in `short_story_deck.pptx`, one section per slide.\n\n";
   let total = 0;
   S.forEach((s, i) => {
-    const words = s.notes.split(/\s+/).length; total += words;
-    const title = s.kind === "title" ? "Title" : s.kind === "closing" ? "Four lessons to take home" : s.title;
-    md += `## Slide ${i + 1} — ${title}\n*~${Math.round(words / 130 * 60 + 10)} s*\n\n${s.notes}\n\n`;
+    total += s.notes.split(/\s+/).length;
+    const title = s.kind === "title" ? "Title" : s.kind === "closing" ? "Four takeaways" : s.title;
+    md += `## Slide ${i + 1}: ${title}\n\n${s.notes}\n\n`;
   });
-  md += `---\nTotal narration: ${total} words ≈ ${(total / 130).toFixed(1)} min of speech at 130 wpm, plus ~10 s per slide for transitions and pauses on charts ≈ ${((total / 130) + S.length * 10 / 60).toFixed(1)} min. If the recording runs short of 15 minutes, expand on the "My two cents" points or walk through the figures in more detail.\n`;
-  fs.writeFileSync(path.join(ROOT, "video", "video_script.md"), md);
-  console.log("wrote video/video_script.md", total, "words");
+  fs.writeFileSync(path.join(ROOT, "slides", "speaker_notes.md"), md);
+  console.log("wrote slides/speaker_notes.md", total, "words");
 });
